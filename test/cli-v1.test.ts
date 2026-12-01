@@ -3,9 +3,9 @@ import http from "node:http";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { connectV1Target, main, pickupOptionsFor, sessionLine } from "../src/cli.js";
+import { connectV1Target, main, pickupOptionsFor, sessionLine, targetsFor } from "../src/cli.js";
 import { startDaemon, type DaemonTarget, type RunningDaemon } from "../src/daemon.js";
-import { loadConfig, saveConfig } from "../src/config.js";
+import { gateSharingStore, loadConfig, saveConfig, splitSharingStore, type DaemonRp } from "../src/config.js";
 import { AgentKey } from "../src/key.js";
 import { openStore } from "../src/keystore.js";
 import { slotKey } from "../src/routes.js";
@@ -259,6 +259,59 @@ describe("CLI /1 targets (spec §9–§11.1)", () => {
     await fakeVerifier("minipaas", "https://minipaas.example.com/api");
     expect(await main(["add", "https://minipaas.example.com", "--verifier", "https://sso.example.com", "--key-file", keyFile])).toBe(1);
     expect(loadConfig(join(keyFile, "..")).rps, "a refused entry still changed the config").toEqual([]);
+  });
+
+  const mainnet: DaemonRp = { alias: "minipaas-keepin", url: "https://minipaas.example.com/api", verifierUrl: "https://verifier.example.com", verifierRp: "minipaas" };
+
+  it("two gates at one RP URL share one VC store: the second is refused, and the first is left alone", () => {
+    const testnet = { alias: "minipaas-testnet", url: mainnet.url, verifierUrl: "https://verifier.example.club", verifierRp: "minipaas" };
+    expect(gateSharingStore([mainnet], testnet)?.alias, "another verifier at the same RP URL was not caught").toBe("minipaas-keepin");
+    expect(gateSharingStore([mainnet], { ...testnet, verifierUrl: mainnet.verifierUrl, verifierRp: "other" })?.alias,
+      "another registry alias at the same verifier was not caught").toBe("minipaas-keepin");
+    expect(gateSharingStore([mainnet], { ...testnet, verifierUrl: `${mainnet.verifierUrl}/` , verifierRp: "minipaas" }),
+      "the same gate with a trailing slash was taken for another").toBeUndefined();
+    expect(gateSharingStore([mainnet], { ...mainnet, verifierUrl: "https://elsewhere.example.com" }),
+      "re-adding the same alias is a conversion, not a clash").toBeUndefined();
+    expect(gateSharingStore([mainnet], { ...testnet, url: "https://other.example.com/api" }),
+      "another RP URL has its own store").toBeUndefined();
+  });
+
+  it("up starts the first of two clashing entries and leaves the later one out", () => {
+    const testnet: DaemonRp = { ...mainnet, alias: "minipaas-testnet", verifierUrl: "https://verifier.example.club" };
+    const unrelated: DaemonRp = { alias: "briefick", url: "https://briefick.example.com", verifierUrl: "https://v.example.com", verifierRp: "briefick" };
+    const { start, skipped } = splitSharingStore([mainnet, testnet, unrelated]);
+    expect(start.map((r) => r.alias), "the first entry must keep its VCs, and an unrelated one must start").toEqual(["minipaas-keepin", "briefick"]);
+    expect(skipped.map((s) => [s.rp.alias, s.clash.alias])).toEqual([["minipaas-testnet", "minipaas-keepin"]]);
+  });
+
+  it("up (targetsFor) never connects the entry it leaves out: its pickup is not called, the first keeps serving", async () => {
+    const key = await AgentKey.generate();
+    const store = openStore({ backend: "file", keyFile: tmpKeyFile() });
+    store.save({ privateJwk: key.exportPrivateJwk(), credentials: { [slot(mainnet.url)]: vc() } });
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    closers.push(() => err.mockRestore());
+    const pickup = vi.fn(async () => ({ ok: true as const, delegations: [] }));
+    const testnet: DaemonRp = { ...mainnet, alias: "minipaas-testnet", verifierUrl: "https://verifier.example.club" };
+    const targets = targetsFor([mainnet, testnet], store.load()!, store, key, { pickup, sleep: () => new Promise(() => {}) });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(targets.map((t) => t.alias), "the clashing entry was started").toEqual(["minipaas-keepin"]);
+    expect(pickup, "the left-out entry's pickup ran (it would adopt and refuse the other gate's VC)").toHaveBeenCalledTimes(1);
+    expect(err.mock.calls.flat().join(" ")).toContain("minipaas-testnet");
+    expect(store.load()!.credentials?.[slot(mainnet.url)], "the first entry lost its VC").toBeDefined();
+  });
+
+  it("add refuses a second gate at a stored RP URL before any network call, and saves nothing", async () => {
+    const keyFile = tmpKeyFile();
+    saveConfig(join(keyFile, ".."), { rps: [mainnet] });
+    const err = vi.spyOn(console, "error").mockImplementation(() => {});
+    const calls = vi.fn();
+    const f = vi.spyOn(globalThis, "fetch").mockImplementation(async (...a) => { calls(...a); throw new Error("no network in this test"); });
+    closers.push(() => { err.mockRestore(); f.mockRestore(); });
+    expect(await main(["add", mainnet.url, "--verifier", "https://verifier.example.club", "--verifier-rp", "minipaas",
+      "--alias", "minipaas-testnet", "--key-file", keyFile])).toBe(1);
+    expect(calls, "the refusal came after a network call (the pairing code would be spent)").not.toHaveBeenCalled();
+    expect(err.mock.calls.flat().join(" "), "the refusal does not name the entry it clashes with").toContain("minipaas-keepin");
+    expect(loadConfig(join(keyFile, "..")).rps.map((r) => r.alias)).toEqual(["minipaas-keepin"]);
   });
 
   it("a store that can't be written doesn't reject the connect when the exchange drops the VC (Briefick)", async () => {

@@ -22,7 +22,7 @@ import { DEFAULT_POLL_INTERVAL_S, isNewer, latest, pickup, pickupMessage, type P
 import { defaultRoute, routeFor, sanitizeRoute, slotKey, slotsOf, vcScope } from "./routes.js";
 import { defaultKeyFile, KeyStoreUnreadable, loadStore, openStore, type AgentStore, type DroppedVc, type HeldCredential, type KeyStore } from "./keystore.js";
 import {
-  aliasFromUrl, configDir, DEFAULT_RP_PATHS, ensureToken, loadConfig, mcpAddCommand, mcpAddRouteCommand, rotateToken, saveConfig, tokenRef, prepareLogFile, readToken,
+  aliasFromUrl, configDir, DEFAULT_RP_PATHS, ensureToken, gateSharingStore, loadConfig, mcpAddCommand, mcpAddRouteCommand, rotateToken, saveConfig, splitSharingStore, tokenRef, prepareLogFile, readToken,
   type DaemonConfig, type DaemonRp,
 } from "./config.js";
 import { startDaemon, type DaemonTarget } from "./daemon.js";
@@ -630,6 +630,17 @@ export function addNeedsVerifier(url: string, inv: string = invocation()): strin
   return `--verifier is required: v0 pairing was removed (${V0_REMOVED_ON}). Use: ${readdCommand(url, undefined, inv, true)}`;
 }
 
+/** What `up` starts: an entry that shares an earlier one's VC store (same RP URL, another gate) is left out, with the reason. */
+export function targetsFor(
+  rps: readonly DaemonRp[], data: KeyStore, store: AgentStore, key: AgentKey, deps?: V1Deps,
+): DaemonTarget[] {
+  const { start, skipped } = splitSharingStore(rps);
+  for (const { rp, clash } of skipped) {
+    console.error(`[${rp.alias}] 시작하지 않습니다 — '${clash.alias}' 와 RP 주소가 같고 검증자가 달라 위임 VC 저장소를 공유합니다(서로의 위임을 지웁니다). 분리하세요.`);
+  }
+  return start.map((rp) => daemonTargetFor(rp, data, store, key, deps));
+}
+
 /**
  * One configured RP as a daemon target. A `/1` RP connects in the background (pickup, exchange); a v0 entry gets
  * {@link v0TargetMessage} as its 503 reason and no network call.
@@ -927,6 +938,11 @@ export async function main(argv: string[]): Promise<number> {
     if (cfg.rps.some((r) => r.alias === alias && r.url !== url)) {
       return fail(`alias 충돌: '${alias}' — --alias 로 다른 이름을 지정하세요`);
     }
+    const sharing = gateSharingStore(cfg.rps, { alias, url, verifierUrl: args.verifier.replace(/\/+$/, ""), verifierRp: args.verifierRp ?? alias });
+    if (sharing) {
+      return fail(`'${sharing.alias}' 이(가) 같은 RP 주소(${url})를 다른 검증자/등록 별칭(${sharing.verifierUrl ?? "-"} / ${sharing.verifierRp ?? sharing.alias})으로 쓰고 있습니다. ` +
+        `위임 VC 저장소가 RP 주소별이라 둘을 한 데몬에 두면 서로의 위임을 지웁니다. 다른 키 파일 디렉터리로 분리하세요(--key-file 또는 METAPASS_AGENT_KEY_FILE).`);
+    }
     // An existing entry for this alias (a v0 one included) is replaced by the /1 entry below; v0 has nothing left to stop.
     const existing = cfg.rps.find((r) => r.alias === alias);
     // /1 (spec §17): the verifier's signed registry entry names the RP's legs, and its resource must be the URL typed.
@@ -1137,8 +1153,7 @@ export async function main(argv: string[]): Promise<number> {
     const { key, data } = await keyFrom(store);
     const token = ensureToken(dir);
 
-    const targets: DaemonTarget[] = [];
-    for (const rp of cfg.rps) targets.push(daemonTargetFor(rp, data, store, key));
+    const targets = targetsFor(cfg.rps, data, store, key);
 
     // 🔴 **`up` 도 `--port` 를 읽는다**(briefick 리뷰). 종전엔 `cfg.port` 만 봐서
     //    `up --port 9999` 가 **조용히 무시**됐다 — 파서가 아는 플래그라 거부망에도 안 걸린다.
