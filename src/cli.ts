@@ -636,7 +636,8 @@ export function targetsFor(
 ): DaemonTarget[] {
   const { start, skipped } = splitSharingStore(rps);
   for (const { rp, clash } of skipped) {
-    console.error(`[${rp.alias}] 시작하지 않습니다 — '${clash.alias}' 와 RP 주소가 같고 검증자가 달라 위임 VC 저장소를 공유합니다(서로의 위임을 지웁니다). 분리하세요.`);
+    console.error(`[${rp.alias}] 시작하지 않습니다 — '${clash.alias}' 와 RP 주소가 같고 검증자가 달라 위임 VC 저장소를 공유합니다(서로의 위임을 지웁니다). ` +
+      `설정에서 앞선 '${clash.alias}' 만 시작했습니다. 반대로 하려면 remove ${clash.alias} 후 다시 add 하고, 둘 다 쓰려면 키 파일 디렉터리를 나누세요.`);
   }
   return start.map((rp) => daemonTargetFor(rp, data, store, key, deps));
 }

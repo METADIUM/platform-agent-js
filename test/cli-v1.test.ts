@@ -296,7 +296,10 @@ describe("CLI /1 targets (spec §9–§11.1)", () => {
     await new Promise((r) => setTimeout(r, 30));
     expect(targets.map((t) => t.alias), "the clashing entry was started").toEqual(["minipaas-keepin"]);
     expect(pickup, "the left-out entry's pickup ran (it would adopt and refuse the other gate's VC)").toHaveBeenCalledTimes(1);
-    expect(err.mock.calls.flat().join(" ")).toContain("minipaas-testnet");
+    const said = err.mock.calls.flat().join(" ");
+    expect(said, "the message does not name the entry that was left out").toContain("[minipaas-testnet]");
+    expect(said, "the message does not name the entry that was kept").toContain("'minipaas-keepin'");
+    expect(said, "the message does not say how to keep the other one").toContain("remove minipaas-keepin");
     expect(store.load()!.credentials?.[slot(mainnet.url)], "the first entry lost its VC").toBeDefined();
   });
 
