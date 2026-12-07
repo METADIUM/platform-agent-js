@@ -71,7 +71,9 @@ describe("the Node version the release is built with", () => {
     expect(prCheck, "pull_request_target/workflow_run run fork code with the base repo's token").not.toMatch(/pull_request_target|workflow_run/);
     expect(prCheck).not.toMatch(/:\s*write\b/);
     expect(prCheck).toMatch(/persist-credentials: false/);
-    expect(prCheck).toMatch(/runs-on: macos-14\b/);
+    const label = (w: string) => /^\s*runs-on: (\S+)/m.exec(w)?.[1];
+    expect(label(prCheck), "macos-14 was retired 2026-11-02: its jobs are cancelled in 1s").toBe("macos-15");
+    expect(label(workflow), "the PR check must run on the runner the release builds on").toBe(label(prCheck));
     expect(prCheck).not.toMatch(/self-hosted/);
   });
 

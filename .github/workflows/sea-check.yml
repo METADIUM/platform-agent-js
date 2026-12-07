@@ -15,7 +15,7 @@ permissions:
   contents: read
 jobs:
   binaries:
-    runs-on: macos-14   # GitHub-hosted, as in release-binaries.yml; this repo is public
+    runs-on: macos-15   # GitHub-hosted, as in release-binaries.yml; this repo is public
     steps:
       - uses: actions/checkout@v4
         with:
