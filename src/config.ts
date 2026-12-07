@@ -24,6 +24,41 @@ export interface DaemonRp {
   pickupPath?: string;
 }
 
+const trimSlash = (u: string | undefined): string | undefined => u?.replace(/\/+$/, "");
+
+/**
+ * The entry already using this RP URL for another gate (a different verifier, or another registry alias there).
+ * Stored delegations are keyed by RP URL, so two such entries would present each other's VCs, and a refusal at one gate
+ * would delete the other's (2026-12-01: a testnet alias deleted the mainnet delegation of the same agent).
+ */
+export function gateSharingStore(
+  rps: readonly DaemonRp[],
+  candidate: { alias: string; url: string; verifierUrl?: string; verifierRp?: string },
+): DaemonRp | undefined {
+  return rps.find(
+    (r) =>
+      r.alias !== candidate.alias &&
+      r.url === candidate.url &&
+      (trimSlash(r.verifierUrl) !== trimSlash(candidate.verifierUrl) ||
+        (r.verifierRp ?? r.alias) !== (candidate.verifierRp ?? candidate.alias)),
+  );
+}
+
+/** The entries `up` starts, in config order, and the later ones it leaves out because an earlier one shares their store. */
+export function splitSharingStore(rps: readonly DaemonRp[]): {
+  start: DaemonRp[];
+  skipped: Array<{ rp: DaemonRp; clash: DaemonRp }>;
+} {
+  const start: DaemonRp[] = [];
+  const skipped: Array<{ rp: DaemonRp; clash: DaemonRp }> = [];
+  for (const rp of rps) {
+    const clash = gateSharingStore(start, rp);
+    if (clash) skipped.push({ rp, clash });
+    else start.push(rp);
+  }
+  return { start, skipped };
+}
+
 /** Paths an RP serves when its config names none. Mutable so a test can show the assembly reads it. */
 export const DEFAULT_RP_PATHS: { mcpPath: string } = { mcpPath: "/api/mcp" };
 
