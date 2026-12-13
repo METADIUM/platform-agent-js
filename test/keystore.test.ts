@@ -72,17 +72,30 @@ describe("keystore (키 영속)", () => {
   });
 });
 
-/** 가짜 키체인 — security/secret-tool 계약(인자·stdin·종료코드)을 흉내낸다. */
-function fakeKeychain(): { exec: ExecFn; secrets: Map<string, string> } {
+/**
+ * 가짜 키체인 — security/secret-tool 계약(인자·stdin·종료코드)을 흉내낸다.
+ * security: items by account; `-w` with no value reads stdin and keeps 128 bytes, exit 0 (as measured).
+ * `argv` records every command line, so a test can look for secrets in it.
+ */
+function fakeKeychain(opts: { keep?: number } = {}): { exec: ExecFn; secrets: Map<string, string>; argv: string[] } {
   const secrets = new Map<string, string>();
+  const argv: string[] = [];
   const exec: ExecFn = (cmd, args, input) => {
+    argv.push([cmd, ...args].join(" "));
     if (cmd === "security") {
+      const account = args[args.indexOf("-a") + 1];
       if (args[0] === "add-generic-password") {
-        secrets.set("metapass-agent", args[args.indexOf("-w") + 1]);
+        const w = args.indexOf("-w");
+        const fromArgv = w < args.length - 1 ? args[w + 1] : undefined;
+        const value = fromArgv ?? (input ?? "").split("\n")[0].slice(0, opts.keep ?? 128);
+        secrets.set(account, value);
         return { status: 0, stdout: "", stderr: "" };
       }
-      const v = secrets.get("metapass-agent");
-      return v ? { status: 0, stdout: v + "\n", stderr: "" } : { status: 44, stdout: "", stderr: "not found" };
+      if (args[0] === "delete-generic-password") {
+        return secrets.delete(account) ? { status: 0, stdout: "", stderr: "" } : { status: 44, stdout: "", stderr: "not found" };
+      }
+      const v = secrets.get(account);
+      return v !== undefined ? { status: 0, stdout: v + "\n", stderr: "" } : { status: 44, stdout: "", stderr: "not found" };
     }
     if (cmd === "secret-tool") {
       if (args[0] === "store") {
@@ -94,14 +107,14 @@ function fakeKeychain(): { exec: ExecFn; secrets: Map<string, string> } {
     }
     return { status: null, stdout: "", stderr: "" };
   };
-  return { exec, secrets };
+  return { exec, secrets, argv };
 }
 
 describe("keychain 백엔드", () => {
   it("darwin(security) save→load 라운드트립, 미존재는 null", async () => {
     const { exec } = fakeKeychain();
     const key = await AgentKey.generate();
-    const opts = { exec, platform: "darwin" as const };
+    const opts = { exec, platform: "darwin" as const, storeFile: tmp() };
     expect(loadKeychainStore(opts)).toBeNull();
     saveKeychainStore({ privateJwk: key.exportPrivateJwk(), registrations: { "https://a": true } }, opts);
     const loaded = loadKeychainStore(opts);
@@ -202,5 +215,124 @@ describe("keychain migration from an unreadable key.json (metapass-saas, #47)", 
     const keychain = { backend: "keychain" as const, location: "kc", load: () => saved ?? null, save: (s: KeyStore) => { saved = s; } };
     migrateLegacyKeyFile(keychain, file);
     expect(saved?.privateJwk).toEqual(key.exportPrivateJwk());
+  });
+});
+
+/** Spec §19: no secret on a command line. macOS keeps only a store key in the keychain; the store is a sealed file. */
+describe("macOS keychain: no secret in argv (spec §19)", () => {
+  const darwin = (exec: ExecFn) => ({ exec, platform: "darwin" as const, storeFile: tmp() });
+
+  it("no command line carries the store, the private key or the store key", async () => {
+    const kc = fakeKeychain();
+    const opts = darwin(kc.exec);
+    const store: KeyStore = { privateJwk: (await AgentKey.generate()).exportPrivateJwk(), credentials: { "https://a": "vc~x~" } };
+    saveKeychainStore(store, opts);
+    saveKeychainStore(store, opts);
+    expect(loadKeychainStore(opts)).toEqual(store);
+    const storeKey = kc.secrets.get("store-key")!;
+    expect(storeKey, "the store key is not 32 bytes base64url").toMatch(/^[A-Za-z0-9_-]{43}$/);
+    for (const line of kc.argv) {
+      expect(line, "a secret went on the command line").not.toContain(storeKey);
+      expect(line, "the private key went on the command line").not.toContain(String(store.privateJwk.d));
+    }
+  });
+
+  it("the sealed file holds no plaintext, and a changed byte is refused, not read as «no key»", async () => {
+    const kc = fakeKeychain();
+    const opts = darwin(kc.exec);
+    const store: KeyStore = { privateJwk: (await AgentKey.generate()).exportPrivateJwk() };
+    saveKeychainStore(store, opts);
+    const sealed = readFileSync(opts.storeFile, "utf8");
+    expect(sealed, "the private key is readable in the file").not.toContain(String(store.privateJwk.d));
+    if (process.platform !== "win32") expect(statSync(opts.storeFile).mode & 0o777).toBe(0o600);
+    const s = JSON.parse(sealed);
+    s.ct = (s.ct[0] === "A" ? "B" : "A") + s.ct.slice(1);
+    writeFileSync(opts.storeFile, JSON.stringify(s), { mode: 0o600 });
+    expect(() => loadKeychainStore(opts)).toThrow(/새 키를 만들지 않습니다/);
+  });
+
+  it("a store key that does not read back is refused, and the old item and file are left as they were", async () => {
+    const kc = fakeKeychain({ keep: 20 });
+    const opts = darwin(kc.exec);
+    const old = JSON.stringify({ privateJwk: (await AgentKey.generate()).exportPrivateJwk() });
+    kc.secrets.set("default", old);
+    const next: KeyStore = { privateJwk: (await AgentKey.generate()).exportPrivateJwk() };
+    expect(() => saveKeychainStore(next, opts)).toThrow(/다시 읽으니 다릅니다/);
+    expect(kc.secrets.get("default"), "the old store was dropped").toBe(old);
+    expect(existsSync(opts.storeFile), "a file sealed with an unconfirmed key was written").toBe(false);
+    expect(kc.secrets.has("store-key"), "the bad key was left in the keychain").toBe(false);
+    expect(JSON.stringify(loadKeychainStore(opts)), "the old store can't be opened after the failed save").toBe(old);
+  });
+
+  it("an item from before 0.12 (the whole store) is read, then moved to the sealed file and removed", async () => {
+    const kc = fakeKeychain();
+    const opts = darwin(kc.exec);
+    const store: KeyStore = { privateJwk: (await AgentKey.generate()).exportPrivateJwk(), registrations: { "https://a": true } };
+    kc.secrets.set("default", JSON.stringify(store));
+    expect(loadKeychainStore(opts)).toEqual(store);
+    saveKeychainStore(store, opts);
+    expect(kc.secrets.has("default"), "the plaintext item was kept after the move").toBe(false);
+    expect(loadKeychainStore(opts)).toEqual(store);
+  });
+
+  it("a save that stopped after storing the key, before the file, still reads the old item", async () => {
+    const kc = fakeKeychain();
+    const opts = darwin(kc.exec);
+    const store: KeyStore = { privateJwk: (await AgentKey.generate()).exportPrivateJwk() };
+    kc.secrets.set("default", JSON.stringify(store));
+    kc.secrets.set("store-key", "k".repeat(43));
+    expect(loadKeychainStore(opts)).toEqual(store);
+  });
+
+  it("the store key fits what security reads from stdin", async () => {
+    const { SECURITY_PROMPT_MAX_BYTES } = await import("../src/keystore.js");
+    const kc = fakeKeychain({ keep: SECURITY_PROMPT_MAX_BYTES });
+    const opts = darwin(kc.exec);
+    saveKeychainStore({ privateJwk: (await AgentKey.generate()).exportPrivateJwk() }, opts);
+    expect(kc.secrets.get("store-key")!.length).toBeLessThanOrEqual(SECURITY_PROMPT_MAX_BYTES);
+  });
+});
+
+/** A store key without its file, or a file without its key, is a store that can't be read, not «no key yet» (A2A security). */
+describe("macOS keychain: a half pair is refused, never regenerated", () => {
+  const darwin = (exec: ExecFn) => ({ exec, platform: "darwin" as const, storeFile: tmp() });
+
+  it("the file without its key: refused, and the file is left as it was", async () => {
+    const kc = fakeKeychain();
+    const opts = darwin(kc.exec);
+    saveKeychainStore({ privateJwk: (await AgentKey.generate()).exportPrivateJwk() }, opts);
+    const sealed = readFileSync(opts.storeFile, "utf8");
+    kc.secrets.delete("store-key");
+    expect(() => loadKeychainStore(opts)).toThrow(/새 키를 만들지 않습니다/);
+    expect(readFileSync(opts.storeFile, "utf8")).toBe(sealed);
+  });
+
+  it("a save with the file but not its key: refused, and the file is left as it was", async () => {
+    const kc = fakeKeychain();
+    const opts = darwin(kc.exec);
+    saveKeychainStore({ privateJwk: (await AgentKey.generate()).exportPrivateJwk() }, opts);
+    const sealed = readFileSync(opts.storeFile, "utf8");
+    kc.secrets.delete("store-key");
+    const next: KeyStore = { privateJwk: (await AgentKey.generate()).exportPrivateJwk() };
+    expect(() => saveKeychainStore(next, opts)).toThrow(/새 키를 만들지 않습니다/);
+    expect(readFileSync(opts.storeFile, "utf8"), "the sealed file was overwritten under a new key").toBe(sealed);
+  });
+
+  it("the key without its file, and no older item: refused", async () => {
+    const kc = fakeKeychain();
+    const opts = darwin(kc.exec);
+    saveKeychainStore({ privateJwk: (await AgentKey.generate()).exportPrivateJwk() }, opts);
+    rmSync(opts.storeFile);
+    expect(() => loadKeychainStore(opts)).toThrow(/새 키를 만들지 않습니다/);
+  });
+
+  it("a tag cut to 4 bytes is refused", async () => {
+    const kc = fakeKeychain();
+    const opts = darwin(kc.exec);
+    saveKeychainStore({ privateJwk: (await AgentKey.generate()).exportPrivateJwk() }, opts);
+    const s = JSON.parse(readFileSync(opts.storeFile, "utf8"));
+    s.tag = Buffer.from(s.tag, "base64url").subarray(0, 4).toString("base64url");
+    writeFileSync(opts.storeFile, JSON.stringify(s), { mode: 0o600 });
+    expect(() => loadKeychainStore(opts)).toThrow(/새 키를 만들지 않습니다/);
   });
 });
