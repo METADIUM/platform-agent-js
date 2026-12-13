@@ -68,7 +68,11 @@ directory (`~/.metapass-agent`), or the one you name with
 `METAPASS_AGENT_TAKE_LEGACY_KEYCHAIN=/path/to/that/directory` for one run. Any other directory stops
 with an error rather than make a new key. If that directory has a `key.json` with the same key, the
 old store is taken (it holds the newer credentials); with a different key, `key.json` is moved in and
-the old store is left alone. An existing `key.json` is migrated into the keychain once,
+the old store is left alone. A `key.json` copied from another directory carries that key, so it
+counts as the owner too. If an agent used the old store from another directory, set the variable
+before its first run with this version: otherwise the default directory takes the store when it runs
+first, and that agent then lives in the default directory (run it with
+`--key-file ~/.metapass-agent/key.json`). No command moves a keychain store to another directory. An existing `key.json` is migrated into the keychain once,
 automatically; deleting the file afterwards is recommended. Even if the key leaks, what the holder
 of it gets is a short-lived session within the delegated scope, and revoking the delegation from the
 wallet invalidates it immediately — keeping scope and lifetime small at issuance time is the most
