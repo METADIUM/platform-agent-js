@@ -235,6 +235,11 @@ function readStoreKey(exec: ExecFn, account: string): string | null {
   return k;
 }
 
+/** The default directory, or one an agent already ran in (it has `agent.json`): it may take the pre-0.12 item. */
+function usedBeforeUpgrade(dir: string): boolean {
+  return dir === join(homedir(), ".metapass-agent") || existsSync(join(dir, "agent.json"));
+}
+
 /** The pre-0.12 whole-store item, or null when there is none or it is the tombstone a newer save left. */
 function readLegacy(exec: ExecFn): KeyStore | null {
   const legacy = securityFind(exec, LEGACY_ACCOUNT);
@@ -252,11 +257,18 @@ function loadDarwin(exec: ExecFn, file: string): KeyStore | null {
   }
   if (k === null && hasFile) {
     // Saving now would seal a new store over this file with a new key.
-    throw unreadable(file, `봉인 파일은 있지만 키체인에 그 키(${account})가 없습니다`);
+    throw unreadable(file, `봉인 파일은 있지만 키체인에 그 키(${account})가 없습니다. 디렉터리를 옮겼다면 원래 위치로 되돌리세요`);
   }
   // A save that stopped between storing the key and writing the file leaves the legacy item in place: read that.
   const legacy = readLegacy(exec);
-  if (legacy !== null) return legacy;
+  if (legacy !== null) {
+    // The pre-0.12 item is one for the whole keychain. A directory set up after the upgrade must not take it: it
+    // would carry another agent's key, and that agent would then find nothing and make a new one (A2A security).
+    if (!usedBeforeUpgrade(dirname(resolve(file)))) {
+      throw unreadable(file, "예전 버전의 키체인 저장소가 남아 있습니다. 그것을 쓰던 디렉터리에서 먼저 한 번 실행해 옮긴 뒤 다시 실행하세요");
+    }
+    return legacy;
+  }
   if (k !== null) {
     throw unreadable(file, `키체인에 이 디렉터리의 키(${account})는 있지만 봉인 파일이 없습니다. 백업에서 파일을 복구하세요`);
   }
@@ -278,6 +290,8 @@ function saveDarwin(exec: ExecFn, file: string, store: KeyStore): void {
     if (w.status === SECURITY_DUPLICATE_ITEM) {
       k = readStoreKey(exec, account);
       if (k === null) throw new Error("키체인 저장 실패: 다른 저장이 만든 키를 읽을 수 없습니다. 다시 실행하세요");
+      // That save may already have sealed its store here: overwriting it would drop its agent key.
+      if (existsSync(file)) throw new Error("키체인 저장 실패: 다른 실행이 방금 이 디렉터리를 설정했습니다. 다시 실행하세요");
     } else if (w.status !== 0) {
       throw new Error(`키체인 저장 실패(security exit ${w.status}): ${w.stderr.trim()}`);
     } else if (securityFind(exec, account) !== mine) {
@@ -290,9 +304,10 @@ function saveDarwin(exec: ExecFn, file: string, store: KeyStore): void {
     }
   }
   writeOwnerOnly(file, seal(Buffer.from(k, "base64url"), store));
-  // Only now, with the sealed file in place, replace the plaintext copy an older version kept. A tombstone, not a
-  // delete: an older binary then refuses («not JSON») instead of reading «no key» and making a new agent key.
-  if (securityFind(exec, LEGACY_ACCOUNT) !== null) {
+  // Only now, with the sealed file in place, replace the plaintext copy an older version kept, or set one where there
+  // was none. A tombstone, not a delete: an older binary then refuses («not JSON») instead of reading «no key» and
+  // making a new agent key.
+  if (securityFind(exec, LEGACY_ACCOUNT) !== LEGACY_TOMBSTONE) {
     const t = exec("security", ["add-generic-password", "-U", "-s", KEYCHAIN_SERVICE, "-a", LEGACY_ACCOUNT, "-w", LEGACY_TOMBSTONE]);
     if (t.status !== 0) {
       throw new Error(`저장은 했지만 예전 키체인 항목(${KEYCHAIN_SERVICE}/${LEGACY_ACCOUNT})을 바꾸지 못했습니다(exit ${t.status}): ${t.stderr.trim()}`);

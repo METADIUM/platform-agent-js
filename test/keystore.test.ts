@@ -223,7 +223,12 @@ describe("keychain migration from an unreadable key.json (metapass-saas, #47)", 
 
 /** Spec §19: no secret on a command line. macOS keeps only a store key in the keychain; the store is a sealed file. */
 describe("macOS keychain: no secret in argv (spec §19)", () => {
-  const darwin = (exec: ExecFn) => ({ exec, platform: "darwin" as const, storeFile: tmp() });
+  /** A directory an agent already ran in (`agent.json`): it may take the pre-0.12 item. */
+  const darwin = (exec: ExecFn) => {
+    const storeFile = tmp();
+    writeFileSync(join(storeFile, "..", "agent.json"), '{"rps":[]}');
+    return { exec, platform: "darwin" as const, storeFile };
+  };
 
   it("no command line carries the store, the private key or the store key", async () => {
     const kc = fakeKeychain();
@@ -382,5 +387,42 @@ describe("macOS keychain: one store key per key-file directory", () => {
     const kc = fakeKeychain();
     kc.secrets.set("default", LEGACY_TOMBSTONE);
     expect(loadKeychainStore(darwin(kc.exec))).toBeNull();
+  });
+});
+
+describe("macOS keychain: the pre-0.12 item goes only to a directory that used it (A2A security)", () => {
+  const fresh = (exec: ExecFn) => ({ exec, platform: "darwin" as const, storeFile: tmp() });
+
+  it("a directory set up after the upgrade does not take it, and the item is left as it was", async () => {
+    const kc = fakeKeychain();
+    const old = JSON.stringify({ privateJwk: (await AgentKey.generate()).exportPrivateJwk() });
+    kc.secrets.set("default", old);
+    expect(() => loadKeychainStore(fresh(kc.exec))).toThrow(/새 키를 만들지 않습니다/);
+    expect(kc.secrets.get("default")).toBe(old);
+  });
+
+  it("a first save leaves a tombstone even where there was no older item", async () => {
+    const kc = fakeKeychain();
+    saveKeychainStore({ privateJwk: (await AgentKey.generate()).exportPrivateJwk() }, fresh(kc.exec));
+    expect(kc.secrets.get("default"), "an older binary would read «no key» and make a new one").toBe(LEGACY_TOMBSTONE);
+  });
+
+  it("when another first save already sealed this directory, this one stops instead of overwriting it", async () => {
+    const kc = fakeKeychain();
+    const opts = fresh(kc.exec);
+    const theirs: KeyStore = { privateJwk: (await AgentKey.generate()).exportPrivateJwk() };
+    const inner = kc.exec;
+    let raced = false;
+    // The other process finishes its whole first save between this save's lookup and its add.
+    const exec: ExecFn = (cmd, args, input) => {
+      if (!raced && args[0] === "add-generic-password" && args.includes(storeKeyAccount(opts.storeFile))) {
+        raced = true;
+        saveKeychainStore(theirs, { ...opts, exec: inner });
+      }
+      return inner(cmd, args, input);
+    };
+    const mine: KeyStore = { privateJwk: (await AgentKey.generate()).exportPrivateJwk() };
+    expect(() => saveKeychainStore(mine, { ...opts, exec })).toThrow(/다시 실행하세요/);
+    expect(loadKeychainStore(opts), "the other save's store was overwritten").toEqual(theirs);
   });
 });
