@@ -59,8 +59,9 @@ npx @metadium-did/platform-agent-js did --key-backend keychain   # or METAPASS_A
 This stores the key in the macOS Keychain (`security`) or in libsecret on Linux (`secret-tool`), and
 leaves no plaintext file behind. On macOS the keychain holds a 32-byte key, and the store is kept
 sealed with it (AES-256-GCM) in `keychain-store.enc` beside the key file, so no secret is ever
-passed on a command line; a store kept whole in the keychain by an earlier version is moved there
-on the next save. An existing `key.json` is migrated into the keychain once,
+passed on a command line. Each key-file directory has its own keychain key. A store kept whole in
+the keychain by an earlier version is moved there on the next save; **after that, do not go back to
+an earlier version** (it stops with an error instead of reading the moved store). An existing `key.json` is migrated into the keychain once,
 automatically; deleting the file afterwards is recommended. Even if the key leaks, what the holder
 of it gets is a short-lived session within the delegated scope, and revoking the delegation from the
 wallet invalidates it immediately — keeping scope and lifetime small at issuance time is the most

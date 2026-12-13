@@ -12,10 +12,10 @@
  * 개인키는 저장소에만 있고 네트워크로 나가지 않는다.
  */
 import { homedir } from "node:os";
-import { join, dirname } from "node:path";
-import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { join, dirname, resolve } from "node:path";
+import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { spawnSync, type SpawnSyncOptionsWithStringEncoding } from "node:child_process";
-import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
+import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
 import type { JWK } from "jose";
 
 export interface KeyStore {
@@ -100,12 +100,18 @@ export function saveStore(file: string, store: KeyStore): void {
   writeOwnerOnly(file, JSON.stringify(store));
 }
 
+/** Creates the directory; the default one (~/.metapass-agent) is 0700. Returns whether it is the default one. */
+function ensureDir(dir: string): boolean {
+  const isDefaultDir = dir === join(homedir(), ".metapass-agent");
+  mkdirSync(dir, { recursive: true, mode: isDefaultDir ? 0o700 : undefined });
+  return isDefaultDir;
+}
+
 function writeOwnerOnly(file: string, content: string): void {
   // 기본 디렉터리(~/.metapass-agent)는 0700 — 사용자 지정 경로의 상위는 공용 디렉터리(/tmp 등)일 수
   // 있으므로 손대지 않는다(파일 0600으로 내용은 보호됨).
   const dir = dirname(file);
-  const isDefaultDir = dir === join(homedir(), ".metapass-agent");
-  mkdirSync(dir, { recursive: true, mode: isDefaultDir ? 0o700 : undefined });
+  const isDefaultDir = ensureDir(dir);
   // Write beside it, then rename: a reader (or a crash) never sees a half-written key file.
   const tmp = `${file}.${process.pid}.tmp`;
   try {
@@ -141,8 +147,12 @@ const defaultExec: ExecFn = (cmd, args, input) => {
 const KEYCHAIN_SERVICE = "metapass-agent";
 /** Before 0.12: the whole store as JSON, written with `-w <json>` on the command line. Read, then removed. */
 const LEGACY_ACCOUNT = "default";
-/** macOS: the key the store file is sealed with. The store itself never goes through `security`. */
-const STORE_KEY_ACCOUNT = "store-key";
+/** macOS: the key a directory's store file is sealed with, one per directory. The store never goes through `security`. */
+const STORE_KEY_PREFIX = "store-key:";
+/** What a newer save leaves in the legacy item: not JSON, so an older binary refuses it instead of making a new key. */
+export const LEGACY_TOMBSTONE = "moved: metapass-agent 0.12+ keeps this store sealed in keychain-store.enc; do not downgrade";
+/** errSecDuplicateItem, from `security add-generic-password` without -U (measured 2026-12-13). */
+const SECURITY_DUPLICATE_ITEM = 45;
 /** `security … -w` reading stdin keeps 128 bytes and drops the rest, with exit 0 (measured 2026-12-13). */
 export const SECURITY_PROMPT_MAX_BYTES = 128;
 /** 32 random bytes, base64url. */
@@ -209,11 +219,32 @@ function unseal(key: Buffer, raw: string, where: string): KeyStore {
   return parseStore(plain, where);
 }
 
+/**
+ * The keychain account of a key-file directory's store key. Two agents in two directories (as `add` tells users to
+ * do) each have their own; the directory is resolved through symlinks so one directory has one name.
+ */
+export function storeKeyAccount(file: string): string {
+  const dir = dirname(resolve(file));
+  const real = existsSync(dir) ? realpathSync(dir) : dir;
+  return `${STORE_KEY_PREFIX}${createHash("sha256").update(real).digest("hex").slice(0, 16)}`;
+}
+
+function readStoreKey(exec: ExecFn, account: string): string | null {
+  const k = securityFind(exec, account);
+  if (k !== null && !STORE_KEY_PATTERN.test(k)) throw unreadable(`macOS Keychain(${KEYCHAIN_SERVICE}/${account})`, "키 형식이 아닙니다");
+  return k;
+}
+
+/** The pre-0.12 whole-store item, or null when there is none or it is the tombstone a newer save left. */
+function readLegacy(exec: ExecFn): KeyStore | null {
+  const legacy = securityFind(exec, LEGACY_ACCOUNT);
+  if (legacy === null || legacy === LEGACY_TOMBSTONE) return null;
+  return parseStore(legacy.trim(), "security");
+}
+
 function loadDarwin(exec: ExecFn, file: string): KeyStore | null {
-  const k = securityFind(exec, STORE_KEY_ACCOUNT);
-  if (k !== null && !STORE_KEY_PATTERN.test(k)) {
-    throw unreadable(`macOS Keychain(${KEYCHAIN_SERVICE}/${STORE_KEY_ACCOUNT})`, "키 형식이 아닙니다");
-  }
+  const account = storeKeyAccount(file);
+  const k = readStoreKey(exec, account);
   const hasFile = existsSync(file);
   if (k !== null && hasFile) {
     assertOwnerOnly(file);
@@ -221,44 +252,51 @@ function loadDarwin(exec: ExecFn, file: string): KeyStore | null {
   }
   if (k === null && hasFile) {
     // Saving now would seal a new store over this file with a new key.
-    throw unreadable(file, "봉인 파일은 있지만 키체인에 그 키(store-key)가 없습니다");
+    throw unreadable(file, `봉인 파일은 있지만 키체인에 그 키(${account})가 없습니다`);
   }
   // A save that stopped between storing the key and writing the file leaves the legacy item in place: read that.
-  const legacy = securityFind(exec, LEGACY_ACCOUNT);
-  if (legacy !== null) return parseStore(legacy.trim(), "security");
+  const legacy = readLegacy(exec);
+  if (legacy !== null) return legacy;
   if (k !== null) {
-    throw unreadable(file, "키체인에 키(store-key)는 있지만 봉인 파일이 없습니다. 처음 설정하다 멈췄다면 그 키체인 항목을 지우고 다시 실행하세요");
+    throw unreadable(file, `키체인에 이 디렉터리의 키(${account})는 있지만 봉인 파일이 없습니다. 백업에서 파일을 복구하세요`);
   }
   return null;
 }
 
 function saveDarwin(exec: ExecFn, file: string, store: KeyStore): void {
-  let k = securityFind(exec, STORE_KEY_ACCOUNT);
-  if (k !== null && !STORE_KEY_PATTERN.test(k)) {
-    throw unreadable(`macOS Keychain(${KEYCHAIN_SERVICE}/${STORE_KEY_ACCOUNT})`, "키 형식이 아닙니다");
-  }
+  ensureDir(dirname(file)); // before naming the account, so the name comes from the directory's real path
+  const account = storeKeyAccount(file);
+  let k = readStoreKey(exec, account);
   if (k === null) {
-    if (existsSync(file)) throw unreadable(file, "봉인 파일은 있지만 키체인에 그 키(store-key)가 없습니다");
-    k = randomBytes(32).toString("base64url");
-    if (Buffer.byteLength(k) > SECURITY_PROMPT_MAX_BYTES) throw new Error("store key longer than security reads");
-    // `-w` last, no value: security reads it (twice) from stdin. Nothing secret is on the command line.
-    const w = exec("security", ["add-generic-password", "-U", "-s", KEYCHAIN_SERVICE, "-a", STORE_KEY_ACCOUNT, "-w"], `${k}\n${k}\n`);
+    if (existsSync(file)) throw unreadable(file, `봉인 파일은 있지만 키체인에 그 키(${account})가 없습니다`);
+    const mine = randomBytes(32).toString("base64url");
+    if (Buffer.byteLength(mine) > SECURITY_PROMPT_MAX_BYTES) throw new Error("store key longer than security reads");
+    // No -U: a key another save just made is never replaced (it may already seal a file). `-w` last, no value:
+    // security reads it (twice) from stdin, so nothing secret is on the command line.
+    const w = exec("security", ["add-generic-password", "-s", KEYCHAIN_SERVICE, "-a", account, "-w"], `${mine}\n${mine}\n`);
     if (w.status === null) throw toolMissing("security");
-    if (w.status !== 0) throw new Error(`키체인 저장 실패(security exit ${w.status}): ${w.stderr.trim()}`);
-    // security exits 0 even when it kept only part of what it read: read it back before relying on it.
-    if (securityFind(exec, STORE_KEY_ACCOUNT) !== k) {
-      // Take back what was written, or the next load stops at the bad key before it reaches the older item.
-      exec("security", ["delete-generic-password", "-s", KEYCHAIN_SERVICE, "-a", STORE_KEY_ACCOUNT]);
+    if (w.status === SECURITY_DUPLICATE_ITEM) {
+      k = readStoreKey(exec, account);
+      if (k === null) throw new Error("키체인 저장 실패: 다른 저장이 만든 키를 읽을 수 없습니다. 다시 실행하세요");
+    } else if (w.status !== 0) {
+      throw new Error(`키체인 저장 실패(security exit ${w.status}): ${w.stderr.trim()}`);
+    } else if (securityFind(exec, account) !== mine) {
+      // security exits 0 even when it kept only part of what it read. Take back what was written, or the next
+      // load stops at the bad key before it reaches the older item.
+      exec("security", ["delete-generic-password", "-s", KEYCHAIN_SERVICE, "-a", account]);
       throw new Error("키체인 저장 실패: 저장한 키를 다시 읽으니 다릅니다. 기존 저장소는 그대로 두었습니다");
+    } else {
+      k = mine;
     }
   }
-  // Two first saves at once: each stores its own key. Seal only with the key the keychain holds now.
-  if (securityFind(exec, STORE_KEY_ACCOUNT) !== k) throw new Error("키체인 저장 실패: 다른 저장이 동시에 키를 바꿨습니다. 다시 실행하세요");
   writeOwnerOnly(file, seal(Buffer.from(k, "base64url"), store));
-  // Only now, with the sealed file in place, drop the plaintext copy an older version kept.
-  const d = exec("security", ["delete-generic-password", "-s", KEYCHAIN_SERVICE, "-a", LEGACY_ACCOUNT]);
-  if (d.status !== 0 && d.status !== 44) {
-    throw new Error(`저장은 했지만 예전 키체인 항목(${KEYCHAIN_SERVICE}/${LEGACY_ACCOUNT})을 지우지 못했습니다(exit ${d.status}): ${d.stderr.trim()}`);
+  // Only now, with the sealed file in place, replace the plaintext copy an older version kept. A tombstone, not a
+  // delete: an older binary then refuses («not JSON») instead of reading «no key» and making a new agent key.
+  if (securityFind(exec, LEGACY_ACCOUNT) !== null) {
+    const t = exec("security", ["add-generic-password", "-U", "-s", KEYCHAIN_SERVICE, "-a", LEGACY_ACCOUNT, "-w", LEGACY_TOMBSTONE]);
+    if (t.status !== 0) {
+      throw new Error(`저장은 했지만 예전 키체인 항목(${KEYCHAIN_SERVICE}/${LEGACY_ACCOUNT})을 바꾸지 못했습니다(exit ${t.status}): ${t.stderr.trim()}`);
+    }
   }
 }
 

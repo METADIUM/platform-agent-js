@@ -10,6 +10,8 @@ import {
   openStore,
   loadKeychainStore,
   saveKeychainStore,
+  storeKeyAccount,
+  LEGACY_TOMBSTONE,
   type ExecFn,
   type KeyStore,
 } from "../src/keystore.js";
@@ -85,6 +87,7 @@ function fakeKeychain(opts: { keep?: number } = {}): { exec: ExecFn; secrets: Ma
     if (cmd === "security") {
       const account = args[args.indexOf("-a") + 1];
       if (args[0] === "add-generic-password") {
+        if (!args.includes("-U") && secrets.has(account)) return { status: 45, stdout: "", stderr: "already exists" };
         const w = args.indexOf("-w");
         const fromArgv = w < args.length - 1 ? args[w + 1] : undefined;
         const value = fromArgv ?? (input ?? "").split("\n")[0].slice(0, opts.keep ?? 128);
@@ -229,7 +232,7 @@ describe("macOS keychain: no secret in argv (spec §19)", () => {
     saveKeychainStore(store, opts);
     saveKeychainStore(store, opts);
     expect(loadKeychainStore(opts)).toEqual(store);
-    const storeKey = kc.secrets.get("store-key")!;
+    const storeKey = kc.secrets.get(storeKeyAccount(opts.storeFile))!;
     expect(storeKey, "the store key is not 32 bytes base64url").toMatch(/^[A-Za-z0-9_-]{43}$/);
     for (const line of kc.argv) {
       expect(line, "a secret went on the command line").not.toContain(storeKey);
@@ -260,18 +263,19 @@ describe("macOS keychain: no secret in argv (spec §19)", () => {
     expect(() => saveKeychainStore(next, opts)).toThrow(/다시 읽으니 다릅니다/);
     expect(kc.secrets.get("default"), "the old store was dropped").toBe(old);
     expect(existsSync(opts.storeFile), "a file sealed with an unconfirmed key was written").toBe(false);
-    expect(kc.secrets.has("store-key"), "the bad key was left in the keychain").toBe(false);
+    expect(kc.secrets.has(storeKeyAccount(opts.storeFile)), "the bad key was left in the keychain").toBe(false);
     expect(JSON.stringify(loadKeychainStore(opts)), "the old store can't be opened after the failed save").toBe(old);
   });
 
-  it("an item from before 0.12 (the whole store) is read, then moved to the sealed file and removed", async () => {
+  it("an item from before 0.12 (the whole store) is read, then moved to the sealed file and replaced by a tombstone", async () => {
     const kc = fakeKeychain();
     const opts = darwin(kc.exec);
     const store: KeyStore = { privateJwk: (await AgentKey.generate()).exportPrivateJwk(), registrations: { "https://a": true } };
     kc.secrets.set("default", JSON.stringify(store));
     expect(loadKeychainStore(opts)).toEqual(store);
     saveKeychainStore(store, opts);
-    expect(kc.secrets.has("default"), "the plaintext item was kept after the move").toBe(false);
+    expect(kc.secrets.get("default"), "the plaintext item was kept after the move").toBe(LEGACY_TOMBSTONE);
+    expect(() => JSON.parse(LEGACY_TOMBSTONE), "an older binary would read the tombstone as a store").toThrow();
     expect(loadKeychainStore(opts)).toEqual(store);
   });
 
@@ -280,7 +284,7 @@ describe("macOS keychain: no secret in argv (spec §19)", () => {
     const opts = darwin(kc.exec);
     const store: KeyStore = { privateJwk: (await AgentKey.generate()).exportPrivateJwk() };
     kc.secrets.set("default", JSON.stringify(store));
-    kc.secrets.set("store-key", "k".repeat(43));
+    kc.secrets.set(storeKeyAccount(opts.storeFile), "k".repeat(43));
     expect(loadKeychainStore(opts)).toEqual(store);
   });
 
@@ -289,7 +293,7 @@ describe("macOS keychain: no secret in argv (spec §19)", () => {
     const kc = fakeKeychain({ keep: SECURITY_PROMPT_MAX_BYTES });
     const opts = darwin(kc.exec);
     saveKeychainStore({ privateJwk: (await AgentKey.generate()).exportPrivateJwk() }, opts);
-    expect(kc.secrets.get("store-key")!.length).toBeLessThanOrEqual(SECURITY_PROMPT_MAX_BYTES);
+    expect(kc.secrets.get(storeKeyAccount(opts.storeFile))!.length).toBeLessThanOrEqual(SECURITY_PROMPT_MAX_BYTES);
   });
 });
 
@@ -302,7 +306,7 @@ describe("macOS keychain: a half pair is refused, never regenerated", () => {
     const opts = darwin(kc.exec);
     saveKeychainStore({ privateJwk: (await AgentKey.generate()).exportPrivateJwk() }, opts);
     const sealed = readFileSync(opts.storeFile, "utf8");
-    kc.secrets.delete("store-key");
+    kc.secrets.delete(storeKeyAccount(opts.storeFile));
     expect(() => loadKeychainStore(opts)).toThrow(/새 키를 만들지 않습니다/);
     expect(readFileSync(opts.storeFile, "utf8")).toBe(sealed);
   });
@@ -312,7 +316,7 @@ describe("macOS keychain: a half pair is refused, never regenerated", () => {
     const opts = darwin(kc.exec);
     saveKeychainStore({ privateJwk: (await AgentKey.generate()).exportPrivateJwk() }, opts);
     const sealed = readFileSync(opts.storeFile, "utf8");
-    kc.secrets.delete("store-key");
+    kc.secrets.delete(storeKeyAccount(opts.storeFile));
     const next: KeyStore = { privateJwk: (await AgentKey.generate()).exportPrivateJwk() };
     expect(() => saveKeychainStore(next, opts)).toThrow(/새 키를 만들지 않습니다/);
     expect(readFileSync(opts.storeFile, "utf8"), "the sealed file was overwritten under a new key").toBe(sealed);
@@ -334,5 +338,49 @@ describe("macOS keychain: a half pair is refused, never regenerated", () => {
     s.tag = Buffer.from(s.tag, "base64url").subarray(0, 4).toString("base64url");
     writeFileSync(opts.storeFile, JSON.stringify(s), { mode: 0o600 });
     expect(() => loadKeychainStore(opts)).toThrow(/새 키를 만들지 않습니다/);
+  });
+});
+
+/** `add` tells users to keep two agents in two key-file directories: each has its own store key (metapass-saas, #73). */
+describe("macOS keychain: one store key per key-file directory", () => {
+  const darwin = (exec: ExecFn) => ({ exec, platform: "darwin" as const, storeFile: join(tmp(), "..", "keychain-store.enc") });
+
+  it("a second directory starts empty and leaves the first one's store as it was", async () => {
+    const kc = fakeKeychain();
+    const a = darwin(kc.exec);
+    const b = darwin(kc.exec);
+    const storeA: KeyStore = { privateJwk: (await AgentKey.generate()).exportPrivateJwk() };
+    saveKeychainStore(storeA, a);
+    expect(loadKeychainStore(b), "the second directory read the first one's store").toBeNull();
+    const storeB: KeyStore = { privateJwk: (await AgentKey.generate()).exportPrivateJwk() };
+    saveKeychainStore(storeB, b);
+    expect(loadKeychainStore(a)).toEqual(storeA);
+    expect(loadKeychainStore(b)).toEqual(storeB);
+    expect(storeKeyAccount(a.storeFile)).not.toBe(storeKeyAccount(b.storeFile));
+  });
+
+  it("a key another first save made is used, never replaced", async () => {
+    const kc = fakeKeychain();
+    const opts = darwin(kc.exec);
+    const theirs = "t".repeat(43);
+    const inner = kc.exec;
+    // Another process adds its key between this save's lookup and its add.
+    let raced = false;
+    const exec: ExecFn = (cmd, args, input) => {
+      if (!raced && args[0] === "add-generic-password" && args.includes(storeKeyAccount(opts.storeFile))) {
+        raced = true;
+        kc.secrets.set(storeKeyAccount(opts.storeFile), theirs);
+      }
+      return inner(cmd, args, input);
+    };
+    saveKeychainStore({ privateJwk: (await AgentKey.generate()).exportPrivateJwk() }, { ...opts, exec });
+    expect(kc.secrets.get(storeKeyAccount(opts.storeFile)), "the other save's key was replaced").toBe(theirs);
+    expect(loadKeychainStore({ ...opts, exec })).not.toBeNull();
+  });
+
+  it("the tombstone a newer save left is «no older store» for another directory", async () => {
+    const kc = fakeKeychain();
+    kc.secrets.set("default", LEGACY_TOMBSTONE);
+    expect(loadKeychainStore(darwin(kc.exec))).toBeNull();
   });
 });
