@@ -75,7 +75,8 @@ first, and that agent's key then lives in the default directory. No command move
 another directory, so move the agent instead: put its `agent.json` and `proxy-token` into
 `~/.metapass-agent`, run it without `--key-file`, and repoint anything that named the old directory.
 If `~/.metapass-agent` already has an `agent.json` of its own, keep it and `add` the other agent's
-RPs to it instead. An existing `key.json` is migrated into the keychain once,
+RPs to it again: without `--code` (the RPs already know this key), with the `--verifier` /
+`--verifier-rp` from the old `agent.json`, and with `--alias` where a name clashes. An existing `key.json` is migrated into the keychain once,
 automatically; deleting the file afterwards is recommended. Even if the key leaks, what the holder
 of it gets is a short-lived session within the delegated scope, and revoking the delegation from the
 wallet invalidates it immediately — keeping scope and lifetime small at issuance time is the most
