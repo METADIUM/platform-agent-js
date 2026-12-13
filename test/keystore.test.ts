@@ -12,6 +12,7 @@ import {
   saveKeychainStore,
   storeKeyAccount,
   LEGACY_TOMBSTONE,
+  TAKE_LEGACY_ENV,
   type ExecFn,
   type KeyStore,
 } from "../src/keystore.js";
@@ -424,5 +425,66 @@ describe("macOS keychain: the pre-0.12 item goes only to a directory that used i
     const mine: KeyStore = { privateJwk: (await AgentKey.generate()).exportPrivateJwk() };
     expect(() => saveKeychainStore(mine, { ...opts, exec })).toThrow(/다시 실행하세요/);
     expect(loadKeychainStore(opts), "the other save's store was overwritten").toEqual(theirs);
+  });
+});
+
+describe("macOS keychain: an agent's directory whose shared pre-0.12 store went elsewhere (metapass-saas)", () => {
+  const used = (exec: ExecFn) => {
+    const storeFile = join(tmp(), "..", "keychain-store.enc");
+    writeFileSync(join(storeFile, "..", "agent.json"), '{"rps":[{"alias":"a"}]}');
+    return { exec, platform: "darwin" as const, storeFile };
+  };
+  afterEach(() => { delete process.env[TAKE_LEGACY_ENV]; });
+
+  it("an agent.json, no store and the tombstone: refused, not a new key", () => {
+    const kc = fakeKeychain();
+    kc.secrets.set("default", LEGACY_TOMBSTONE);
+    expect(() => loadKeychainStore(used(kc.exec))).toThrow(/새 키를 만들지 않습니다/);
+  });
+
+  it("the same with a key file about to be moved in: «no store yet», so the move can run", () => {
+    const kc = fakeKeychain();
+    kc.secrets.set("default", LEGACY_TOMBSTONE);
+    const opts = used(kc.exec);
+    const keyFile = join(opts.storeFile, "..", "key.json");
+    writeFileSync(keyFile, "{}", { mode: 0o600 });
+    expect(loadKeychainStore({ ...opts, keyFile })).toBeNull();
+  });
+
+  it(`a directory without agent.json takes the old item only with ${TAKE_LEGACY_ENV}=1`, async () => {
+    const kc = fakeKeychain();
+    const store: KeyStore = { privateJwk: (await AgentKey.generate()).exportPrivateJwk() };
+    kc.secrets.set("default", JSON.stringify(store));
+    const opts = { exec: kc.exec, platform: "darwin" as const, storeFile: tmp() };
+    expect(() => loadKeychainStore(opts)).toThrow(new RegExp(TAKE_LEGACY_ENV));
+    process.env[TAKE_LEGACY_ENV] = "1";
+    expect(loadKeychainStore(opts)).toEqual(store);
+  });
+});
+
+/** The pre-0.12 item belongs to the directory that used it: no other directory takes it or tombstones it (A2A security). */
+describe("macOS keychain: a live pre-0.12 item is left to its owner", () => {
+  it("a file-backend directory moving to the keychain gets «no store yet» (its key.json moves in) and leaves the item", async () => {
+    const kc = fakeKeychain();
+    const theirs = JSON.stringify({ privateJwk: (await AgentKey.generate()).exportPrivateJwk() });
+    kc.secrets.set("default", theirs);
+    const keyFile = tmp();
+    writeFileSync(join(keyFile, "..", "agent.json"), '{"rps":[{"alias":"b"}]}');
+    const mine: KeyStore = { privateJwk: (await AgentKey.generate()).exportPrivateJwk() };
+    saveStore(keyFile, mine);
+    const opts = { exec: kc.exec, platform: "darwin" as const, storeFile: join(keyFile, "..", "keychain-store.enc"), keyFile };
+    expect(loadKeychainStore(opts), "it took another directory's store").toBeNull();
+    saveKeychainStore(mine, opts);
+    expect(kc.secrets.get("default"), "another directory's store was tombstoned").toBe(theirs);
+    expect(loadKeychainStore(opts)).toEqual(mine);
+  });
+
+  it("a save from a directory that may not take the item does not tombstone it", async () => {
+    const kc = fakeKeychain();
+    const theirs = JSON.stringify({ privateJwk: (await AgentKey.generate()).exportPrivateJwk() });
+    kc.secrets.set("default", theirs);
+    const opts = { exec: kc.exec, platform: "darwin" as const, storeFile: join(tmp(), "..", "keychain-store.enc") };
+    saveKeychainStore({ privateJwk: (await AgentKey.generate()).exportPrivateJwk() }, opts);
+    expect(kc.secrets.get("default")).toBe(theirs);
   });
 });

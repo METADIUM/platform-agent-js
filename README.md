@@ -62,7 +62,10 @@ sealed with it (AES-256-GCM) in `keychain-store.enc` beside the key file, so no 
 passed on a command line. Each key-file directory has its own keychain key (macOS only; on Linux
 all directories share one libsecret item). A store kept whole in
 the keychain by an earlier version is moved there on the next save; **after that, do not go back to
-an earlier version** (it stops with an error instead of reading the moved store). An existing `key.json` is migrated into the keychain once,
+an earlier version** (it stops with an error instead of reading the moved store). The old store is
+one for the whole keychain, so only the directory that used it takes it: the default directory or
+one with `agent.json`. A directory that only ever ran `did` can take it with
+`METAPASS_AGENT_TAKE_LEGACY_KEYCHAIN=1` once. An existing `key.json` is migrated into the keychain once,
 automatically; deleting the file afterwards is recommended. Even if the key leaks, what the holder
 of it gets is a short-lived session within the delegated scope, and revoking the delegation from the
 wallet invalidates it immediately — keeping scope and lifetime small at issuance time is the most

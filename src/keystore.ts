@@ -165,6 +165,8 @@ export interface KeychainOptions {
   platform?: NodeJS.Platform;
   /** macOS: the sealed store file. Default `keychain-store.enc` beside the default key file. */
   storeFile?: string;
+  /** The file backend's key file. While it exists, the CLI moves it into this store, so «no store yet» is right. */
+  keyFile?: string;
 }
 
 function defaultSealedFile(): string {
@@ -240,14 +242,19 @@ function usedBeforeUpgrade(dir: string): boolean {
   return dir === join(homedir(), ".metapass-agent") || existsSync(join(dir, "agent.json"));
 }
 
-/** The pre-0.12 whole-store item, or null when there is none or it is the tombstone a newer save left. */
-function readLegacy(exec: ExecFn): KeyStore | null {
-  const legacy = securityFind(exec, LEGACY_ACCOUNT);
-  if (legacy === null || legacy === LEGACY_TOMBSTONE) return null;
-  return parseStore(legacy.trim(), "security");
+/** Lets a directory without agent.json take the pre-0.12 item: one that only ever ran `did` (metapass-saas). */
+export const TAKE_LEGACY_ENV = "METAPASS_AGENT_TAKE_LEGACY_KEYCHAIN";
+
+/**
+ * Whether this directory may take the pre-0.12 item. Not one with a key file: that agent used the file backend, its
+ * key is moved in from there, and the item belongs to another directory (A2A security).
+ */
+function mayTakeLegacy(dir: string, keyFile?: string): boolean {
+  if (keyFile && existsSync(keyFile)) return false;
+  return usedBeforeUpgrade(dir) || process.env[TAKE_LEGACY_ENV] === "1";
 }
 
-function loadDarwin(exec: ExecFn, file: string): KeyStore | null {
+function loadDarwin(exec: ExecFn, file: string, keyFile?: string): KeyStore | null {
   const account = storeKeyAccount(file);
   const k = readStoreKey(exec, account);
   const hasFile = existsSync(file);
@@ -260,22 +267,30 @@ function loadDarwin(exec: ExecFn, file: string): KeyStore | null {
     throw unreadable(file, `봉인 파일은 있지만 키체인에 그 키(${account})가 없습니다. 디렉터리를 옮겼다면 원래 위치로 되돌리세요`);
   }
   // A save that stopped between storing the key and writing the file leaves the legacy item in place: read that.
-  const legacy = readLegacy(exec);
-  if (legacy !== null) {
+  const dir = dirname(resolve(file));
+  const raw = securityFind(exec, LEGACY_ACCOUNT);
+  if (raw !== null && raw !== LEGACY_TOMBSTONE) {
     // The pre-0.12 item is one for the whole keychain. A directory set up after the upgrade must not take it: it
     // would carry another agent's key, and that agent would then find nothing and make a new one (A2A security).
-    if (!usedBeforeUpgrade(dirname(resolve(file)))) {
-      throw unreadable(file, "예전 버전의 키체인 저장소가 남아 있습니다. 그것을 쓰던 디렉터리에서 먼저 한 번 실행해 옮긴 뒤 다시 실행하세요");
+    if (keyFile && existsSync(keyFile)) return null; // its own key file is moved in; the item stays for its owner
+    if (!mayTakeLegacy(dir, keyFile)) {
+      throw unreadable(file, "예전 버전의 키체인 저장소가 남아 있습니다. 그것을 쓰던 디렉터리에서 먼저 실행하세요. " +
+        `이 디렉터리가 그것을 쓰던 곳이면 ${TAKE_LEGACY_ENV}=1 로 한 번 실행하세요`);
     }
-    return legacy;
+    return parseStore(raw.trim(), "security");
   }
   if (k !== null) {
     throw unreadable(file, `키체인에 이 디렉터리의 키(${account})는 있지만 봉인 파일이 없습니다. 백업에서 파일을 복구하세요`);
   }
+  // Nothing here, but an agent ran here (agent.json, RPs bound to its key) and the shared pre-0.12 item already went
+  // to another directory: a new key would orphan those RPs (metapass-saas). A key file about to be moved in is fine.
+  if (raw === LEGACY_TOMBSTONE && existsSync(join(dir, "agent.json")) && !(keyFile && existsSync(keyFile))) {
+    throw unreadable(file, "이 디렉터리의 에이전트 저장소가 없습니다. 예전 버전의 공용 키체인 저장소는 다른 디렉터리로 이미 옮겨졌습니다");
+  }
   return null;
 }
 
-function saveDarwin(exec: ExecFn, file: string, store: KeyStore): void {
+function saveDarwin(exec: ExecFn, file: string, store: KeyStore, keyFile?: string): void {
   ensureDir(dirname(file)); // before naming the account, so the name comes from the directory's real path
   const account = storeKeyAccount(file);
   let k = readStoreKey(exec, account);
@@ -307,7 +322,9 @@ function saveDarwin(exec: ExecFn, file: string, store: KeyStore): void {
   // Only now, with the sealed file in place, replace the plaintext copy an older version kept, or set one where there
   // was none. A tombstone, not a delete: an older binary then refuses («not JSON») instead of reading «no key» and
   // making a new agent key.
-  if (securityFind(exec, LEGACY_ACCOUNT) !== LEGACY_TOMBSTONE) {
+  // A pre-0.12 item this directory may not take belongs to another directory's agent: leave it for that one.
+  const legacyNow = securityFind(exec, LEGACY_ACCOUNT);
+  if (legacyNow === null || (legacyNow !== LEGACY_TOMBSTONE && mayTakeLegacy(dirname(resolve(file)), keyFile))) {
     const t = exec("security", ["add-generic-password", "-U", "-s", KEYCHAIN_SERVICE, "-a", LEGACY_ACCOUNT, "-w", LEGACY_TOMBSTONE]);
     if (t.status !== 0) {
       throw new Error(`저장은 했지만 예전 키체인 항목(${KEYCHAIN_SERVICE}/${LEGACY_ACCOUNT})을 바꾸지 못했습니다(exit ${t.status}): ${t.stderr.trim()}`);
@@ -319,7 +336,7 @@ export function loadKeychainStore(opts: KeychainOptions = {}): KeyStore | null {
   const exec = opts.exec ?? defaultExec;
   const platform = opts.platform ?? process.platform;
   assertSupported(platform);
-  if (platform === "darwin") return loadDarwin(exec, opts.storeFile ?? defaultSealedFile());
+  if (platform === "darwin") return loadDarwin(exec, opts.storeFile ?? defaultSealedFile(), opts.keyFile);
   const r = exec("secret-tool", ["lookup", "service", KEYCHAIN_SERVICE, "account", LEGACY_ACCOUNT]);
   if (r.status === null) throw toolMissing("secret-tool");
   // secret-tool: 1 with nothing on stderr is «no such item»; with an error (no D-Bus yet at boot) it is a failure.
@@ -332,7 +349,7 @@ export function saveKeychainStore(store: KeyStore, opts: KeychainOptions = {}): 
   const exec = opts.exec ?? defaultExec;
   const platform = opts.platform ?? process.platform;
   assertSupported(platform);
-  if (platform === "darwin") return saveDarwin(exec, opts.storeFile ?? defaultSealedFile(), store);
+  if (platform === "darwin") return saveDarwin(exec, opts.storeFile ?? defaultSealedFile(), store, opts.keyFile);
   // secret-tool reads the secret from stdin.
   const r = exec("secret-tool", ["store", `--label=${KEYCHAIN_SERVICE}`, "service", KEYCHAIN_SERVICE, "account", LEGACY_ACCOUNT], JSON.stringify(store));
   if (r.status === null) throw toolMissing("secret-tool");
@@ -367,7 +384,7 @@ export function openStore(opts: OpenStoreOptions = {}): AgentStore {
     const platform = opts.platform ?? process.platform;
     assertSupported(platform); // 미지원 플랫폼 조기 거부
     const storeFile = join(dirname(opts.keyFile || defaultKeyFile()), "keychain-store.enc");
-    const kc: KeychainOptions = { exec: opts.exec, platform, storeFile };
+    const kc: KeychainOptions = { exec: opts.exec, platform, storeFile, keyFile: opts.keyFile || defaultKeyFile() };
     return {
       backend: "keychain",
       location:
