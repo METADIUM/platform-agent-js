@@ -146,7 +146,8 @@ if (wrongTree.length > 0) {
 if (unknownCommit.length > 0) {
   problems.push(
     `published from a gitHead that is not a commit in this repository:\n  ${unknownCommit.join("\n  ")}\n` +
-      `  The tree that shipped was never pushed, so nothing here can compare it to the tag.`
+      `  Either the tree that shipped was never pushed, or its branch was squashed or rebased\n` +
+      `  away on merge. Nothing here can compare it to the tag.`
   );
 }
 if (noGitHead.length > 0) {
