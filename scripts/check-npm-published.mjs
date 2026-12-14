@@ -82,20 +82,29 @@ if (published.size === 0) {
 const missing = tags.filter((v) => !published.has(v));
 
 /**
- * 🟢 Each published version records the commit it was packed from. Comparing it to the tag
- * catches **a manual publish from the wrong checkout** — right version number, wrong tree
- * (`[Briefick]`, review of #27). Presence alone cannot see that: the version is there and the
- * number is right.
+ * 🟢 Each published version records the commit it was packed from. Comparing its **tree** to the
+ * tag's catches **a manual publish from the wrong checkout** — right version number, wrong files
+ * (`[Briefick]`, review of #27). Presence alone cannot see that.
+ *
+ * Trees, not commits: publishing from the PR branch head and tagging the merge commit gives two
+ * hashes for one tree (0.9.0, 0.11.3). That is not the wrong checkout, and a check that stays red
+ * for it is a check nobody reads. A gitHead this clone does not have is its own finding — the
+ * tree it shipped was never pushed.
  *
  * ⚠️ It is not a reproducibility check. A dirty working tree publishes with the same `gitHead`
  * as a clean one, so this pins **which commit** was checked out, not **what was in the tarball**.
- *
- * 🔴 It found two on its first run, and both are real: 0.5.3 and 0.5.4 were published from a
- * commit **one ahead of their tag**, 30 and 5 minutes after tagging. npm's 0.5.3 therefore carries
- * `01a0531 fix(install): …` — a change the v0.5.3 GitHub Release binaries do not have. Same
- * version number, two different trees, depending on where you got it.
  */
-const wrongCommit = [];
+const treeOf = (rev) => {
+  if (!/^[0-9a-f]{40}([0-9a-f]{24})?$/.test(rev)) return null; // registry-supplied: an object id, never a ref name or option
+  try {
+    return execFileSync("git", ["rev-parse", "--verify", "--quiet", `${rev}^{commit}^{tree}`], { encoding: "utf8" }).trim();
+  } catch {
+    return null;
+  }
+};
+
+const wrongTree = [];
+const unknownCommit = [];
 const noGitHead = [];
 for (const v of tags) {
   if (!published.has(v)) continue;
@@ -108,8 +117,13 @@ for (const v of tags) {
     noGitHead.push(v);
     continue;
   }
+  const headTree = treeOf(head);
+  if (!headTree) {
+    unknownCommit.push(`${v}: npm ${head.slice(0, 9)}`);
+    continue;
+  }
   const tagCommit = run("git", ["rev-parse", `v${v}^{commit}`]).trim();
-  if (head !== tagCommit) wrongCommit.push(`${v}: npm ${head.slice(0, 9)} ≠ tag ${tagCommit.slice(0, 9)}`);
+  if (headTree !== treeOf(tagCommit)) wrongTree.push(`${v}: npm ${head.slice(0, 9)} ≠ tag ${tagCommit.slice(0, 9)}`);
 }
 
 console.log(`tags from ${AUDIT_FROM}: ${tags.length}  on npm: ${tags.length - missing.length}`);
@@ -123,10 +137,16 @@ if (missing.length > 0) {
       `  Fix by publishing it, not by raising AUDIT_FROM.`
   );
 }
-if (wrongCommit.length > 0) {
+if (wrongTree.length > 0) {
   problems.push(
-    `published from a different commit than the tag:\n  ${wrongCommit.join("\n  ")}\n` +
+    `published from a different tree than the tag:\n  ${wrongTree.join("\n  ")}\n` +
       `  npm publish is manual here, so this is what a publish from the wrong checkout looks like.`
+  );
+}
+if (unknownCommit.length > 0) {
+  problems.push(
+    `published from a gitHead that is not a commit in this repository:\n  ${unknownCommit.join("\n  ")}\n` +
+      `  The tree that shipped was never pushed, so nothing here can compare it to the tag.`
   );
 }
 if (noGitHead.length > 0) {
@@ -144,4 +164,4 @@ if (problems.length > 0) {
   console.error("\n" + problems.join("\n\n"));
   process.exit(1);
 }
-console.log("every release tag is on npm, from the commit its tag points at");
+console.log("every release tag is on npm, with the tree its tag points at");
