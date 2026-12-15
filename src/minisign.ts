@@ -111,6 +111,7 @@ export function verifyContentAny(content: Buffer, sig: MinisignSignature, keys: 
         `  Recover by reinstalling — this needs the minisign tool again, which upgrade otherwise does not:\n` +
         `    brew install minisign   # or: apt install minisign / dnf install minisign\n` +
         `    # RHEL, CentOS, Rocky, Alma: minisign is in EPEL. Run dnf install epel-release first.\n` +
+        `    # (RHEL itself: https://docs.fedoraproject.org/en-US/epel/getting-started/)\n` +
         `    curl -fsSL -o install.sh https://github.com/METADIUM/platform-agent-js/releases/latest/download/install.sh\n` +
         `    sh install.sh`,
     );

@@ -1,7 +1,8 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 
 // install.sh refuses to run without minisign. On RHEL-family hosts `dnf install minisign` alone
@@ -35,6 +36,75 @@ function runRequireMinisign(bin: string): Run {
     return { status: err.status ?? -1, stdout: err.stdout ?? "" };
   }
 }
+
+/**
+ * Runs the whole install.sh with a fake `curl` that answers the release API and logs every URL.
+ * PATH holds the fake curl, optionally a fake minisign, and links to the real tools the script
+ * needs, never gh: that keeps the script on its curl path.
+ */
+function runWholeScript(withMinisign: boolean): Run & { urls: string[] } {
+  const root = mkdtempSync(join(tmpdir(), "agent-install-"));
+  const bin = join(root, "bin");
+  const log = join(root, "curl.log");
+  mkdirSync(bin);
+  const curl = `#!/bin/sh
+for a in "$@"; do case "$a" in http*) url="$a" ;; esac; done
+echo "$url" >> "${log}"
+case "$url" in
+  */releases/latest) echo '{"id":1,"tag_name":"v9.9.9"}' ;;
+  */releases/1) echo '{"tag_name":"v9.9.9"}' ;;
+  */releases/1/assets) echo '[]' ;;
+  *) exit 22 ;;
+esac
+`;
+  writeFileSync(join(bin, "curl"), curl);
+  chmodSync(join(bin, "curl"), 0o755);
+  if (withMinisign) {
+    writeFileSync(join(bin, "minisign"), "#!/bin/sh\nexit 0\n");
+    chmodSync(join(bin, "minisign"), 0o755);
+  }
+  for (const tool of ["python3", "uname", "mktemp", "rm", "mkdir", "cat", "head", "grep", "cut", "sed", "tr", "chmod", "mv", "cp", "dirname"]) {
+    try {
+      const real = execFileSync("/bin/sh", ["-c", `command -v ${tool}`], { encoding: "utf8" }).trim();
+      if (real.startsWith("/")) symlinkSync(real, join(bin, tool));
+    } catch {
+      /* absent here; the control case below fails if the script needed it */
+    }
+  }
+  let status = 0;
+  let stdout = "";
+  try {
+    stdout = execFileSync("/bin/sh", [fileURLToPath(INSTALL_SH)], {
+      encoding: "utf8",
+      env: { PATH: bin, HOME: root, METAPASS_AGENT_BIN_DIR: join(root, "dest") },
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+  } catch (e) {
+    const err = e as { status?: number; stdout?: string };
+    status = err.status ?? -1;
+    stdout = err.stdout ?? "";
+  }
+  const urls = existsSync(log) ? readFileSync(log, "utf8").trim().split("\n") : [];
+  return { status, stdout, urls };
+}
+
+describe("the whole install.sh without minisign", () => {
+  it("stops before asking for any release asset, and says to enable EPEL", () => {
+    const run = runWholeScript(false);
+    expect(run.urls, "the fake curl must have answered the release lookup").toContain(
+      "https://api.github.com/repos/METADIUM/platform-agent-js/releases/latest",
+    );
+    expect(run.status, "a missing minisign must stop the install").toBe(1);
+    expect(run.urls.filter((u) => u.includes("/assets")), "no asset may be requested without minisign").toEqual([]);
+    expect(run.stdout).toContain("dnf install epel-release && dnf install minisign");
+  });
+
+  it("control: with minisign on PATH the same run goes on to request the assets", () => {
+    // Without this, the case above would also pass if the fake environment broke the script early.
+    const run = runWholeScript(true);
+    expect(run.urls.some((u) => u.endsWith("/releases/1/assets")), `curl saw: ${run.urls.join(", ")}`).toBe(true);
+  });
+});
 
 describe("install.sh without minisign", () => {
   it("refuses, says what state is left, and tells RHEL-family hosts to enable EPEL", () => {
