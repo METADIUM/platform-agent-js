@@ -729,7 +729,9 @@ export const helpText = (inv: string = invocation()): string => `metapass-agent 
   --url과 --code는 각각 환경 변수 BRIEFICK_URL, PAIRING_CODE로도 줄 수 있습니다.
 
 RP가 위임을 거부하면(constraint_denied)
-  constraints_missing, _malformed, _not_atomic   그 위임은 쓸 수 없습니다. 지우고 새 승인을 기다립니다.
+  constraints_missing
+  constraints_malformed
+  constraints_not_atomic                         그 위임은 쓸 수 없습니다. 지우고 새 승인을 기다립니다.
   constraints_unknown_key                        RP가 아직 모르는 제약입니다.
                                                  위임은 지우지 않고 보류하며, 다시 시도하지 않습니다.
                                                  RP가 갱신되면 credentials unhold를 실행하고 데몬을 다시 시작하세요.
