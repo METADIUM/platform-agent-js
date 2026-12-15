@@ -105,6 +105,8 @@ describe("rotation: a build trusts a list, not a key", () => {
     }
     expect(message).toContain("signed by key fc9149bf27cbb2aa");
     expect(message).toContain("brew install minisign");
+    expect(message, "RHEL-family hosts need EPEL before dnf can find minisign").toContain("dnf install epel-release");
+    expect(message, "RHEL itself has no epel-release package; point at the EPEL guide").toContain("docs.fedoraproject.org/en-US/epel");
     expect(message).toContain("curl -fsSL -o install.sh");
     // 🔴 The recovery path must not need a tool the stranded user may not have. `gh` needs a
     // login for its API endpoints; `curl` needs nothing, and this repository is public.
