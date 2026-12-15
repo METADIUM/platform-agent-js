@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import { readFileSync } from "node:fs";
 import { invocation, helpText } from "../src/cli.js";
+import { CONSTRAINT_REFUSALS } from "../src/constraint-refusal.js";
 
 const NPX = "npx @metadium-did/platform-agent-js";
 const BIN = "/Users/someone/.metapass-agent/bin/metapass-agent";
@@ -48,5 +49,12 @@ describe("도움말은 파서가 아는 옵션을 모두 말한다", () => {
 
   it.each(flags)("%s", (flag) => {
     expect(helpText(invocation(false, BIN))).toMatch(new RegExp(`(^|[\\s\\[,·(])${flag.replace(/-/g, "\\-")}(?![a-z-])`, "m"));
+  });
+});
+
+describe("도움말은 거부 사유 코드를 모두 그대로 말한다", () => {
+  it.each(Object.keys(CONSTRAINT_REFUSALS))("%s", (code) => {
+    // Full names, so a user can grep the help for the code the RP sent.
+    expect(helpText(invocation(false, BIN)), `help must name ${code} in full`).toMatch(new RegExp(`(^|\\s)${code}(\\s|$)`, "m"));
   });
 });
