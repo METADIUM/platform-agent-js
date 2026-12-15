@@ -676,50 +676,65 @@ export const helpText = (inv: string = invocation()): string => `metapass-agent 
   ${inv} status
 
 데몬
-  add <RP_URL> --verifier <URL>     RP를 데몬에 추가합니다. --code를 주면 페어링도 합니다. Claude Code 등록 명령을 출력합니다.
-                                    [--verifier-rp 등록부 별칭] [--alias 이름] [--label 표시 이름]
-                                    --verifier는 필수입니다(v0 페어링은 2026-10-17에 제거됐습니다).
-                                    위임은 데몬이 RP에서 자동으로 받습니다(§8 회수). 위임마다 경로가 생깁니다:
-                                    127.0.0.1:<포트>/<alias>/<경로>/mcp (경로 = 첫 scope, §15).
-  up [--install]                    등록된 모든 RP를 127.0.0.1:<포트>/<alias>/mcp로 제공합니다.
-                                    로컬 토큰이 필요합니다(GET /healthz만 예외).
+  add <RP_URL> --verifier <URL>     RP를 데몬에 추가하고 Claude Code 등록 명령을 출력합니다.
+                                    --code를 주면 페어링까지 합니다.
+                                    [--verifier-rp 검증자에 등록된 RP 별칭]
+                                    [--alias 이름] [--label 표시 이름]
+                                    --verifier는 반드시 줘야 합니다.
+                                    (v0 페어링은 2026-10-17에 없어졌습니다)
+                                    위임은 데몬이 RP에서 자동으로 가져옵니다.
+                                    위임마다 주소가 하나씩 생깁니다.
+                                    127.0.0.1:<포트>/<alias>/<경로>/mcp (경로는 위임의 첫 scope)
+  up [--install]                    등록한 RP를 모두 127.0.0.1:<포트>/<alias>/mcp에서 엽니다.
+                                    접속하려면 로컬 토큰이 필요합니다(GET /healthz만 예외).
                                     --install: OS 서비스(launchd, systemd --user)로 설치하고 시작합니다.
-  down --uninstall                  OS 서비스를 중지하고 제거합니다.
+  down --uninstall                  OS 서비스를 멈추고 지웁니다.
   status                            데몬 상태, RP별 위임 상태, Claude Code 등록 명령을 보여 줍니다.
-  remove <alias>                    데몬 설정에서 RP를 뺍니다. 등록과 위임 VC는 남습니다.
-  rotate-token                      로컬 토큰을 바꿉니다. 모든 RP를 Claude Code에 다시 등록해야 합니다.
+  remove <alias>                    데몬 설정에서 RP를 뺍니다.
+                                    등록 정보와 위임 VC는 지우지 않습니다.
+  rotate-token                      로컬 토큰을 바꿉니다.
+                                    바꾼 뒤에는 모든 RP를 Claude Code에 다시 등록해야 합니다.
 
 위임 VC
-  credentials clear [--url <RP>]        저장된 위임 VC를 지웁니다. 다음 실행 때 지갑 승인을 기다립니다.
-  credentials import --url <RP> <파일>  위임 VC를 파일에서 저장합니다(§8 회수가 없는 RP용).
-                                        [--route <경로>] 기본은 그 위임의 첫 scope.
-  credentials unhold --url <RP>         보류된 위임을 다시 씁니다(RP가 갱신된 뒤). [--route <경로>]
-  route rename --url <RP> <경로> <새 이름>  위임 경로 이름을 바꿉니다. 같은 경로의 새 위임은 이전 것을 대체합니다.
+  credentials clear [--url <RP>]        저장한 위임 VC를 지웁니다.
+                                        다음 실행부터는 지갑에서 새로 승인할 때까지 기다립니다.
+  credentials import --url <RP> <파일>  파일에 든 위임 VC를 저장합니다.
+                                        RP가 위임을 자동으로 내주지 않을 때 씁니다.
+                                        [--route <경로>] 생략하면 그 위임의 첫 scope를 씁니다.
+  credentials unhold --url <RP>         보류한 위임을 다시 씁니다. [--route <경로>]
+                                        RP가 갱신된 뒤에 실행하세요.
+  route rename --url <RP> <경로> <새 이름>
+                                        위임 경로의 이름을 바꿉니다.
+                                        같은 경로로 새 위임이 오면 이전 위임을 대신합니다.
 
 에이전트
   did                                   이 에이전트의 did:jwk를 출력합니다.
 
 업데이트
-  upgrade [--check]                     최신 릴리스로 올립니다(서명 확인 후 교체, 서비스 재시작).
+  upgrade [--check]                     최신 릴리스로 올립니다.
+                                        서명을 확인한 뒤 바꾸고 서비스를 다시 시작합니다.
                                         --check: 내려받지 않고 버전만 비교합니다.
 
 옵션
-  --port <N>             up 포트(기본 8787, 127.0.0.1에서만). 이번 실행에만 적용됩니다.
+  --port <N>             up이 쓸 포트(기본 8787, 127.0.0.1에만 엽니다). 이번 실행에만 적용됩니다.
   --mcp-path <경로>      RP의 MCP 경로(기본 /api/mcp)
   --key-file <경로>      키 파일(기본 ~/.metapass-agent/key.json, 환경 변수 METAPASS_AGENT_KEY_FILE)
   --key-backend <종류>   file(기본) 또는 keychain(macOS 키체인, Linux libsecret).
-                         keychain을 처음 쓰면 기존 key.json을 옮겨 옵니다. 옮긴 뒤 파일은 지우세요.
-  --force                효과 없음 — 이전 명령(add --verifier --force)이 그대로 돌도록 받아 둡니다.
+                         keychain을 처음 쓰면 기존 key.json을 옮겨 옵니다.
+                         옮긴 뒤에는 key.json을 지우세요.
+  --force                아무 효과가 없습니다.
+                         예전 명령(add --verifier --force)이 오류 없이 돌도록 남겨 두었습니다.
   -v, --version          버전을 출력합니다.
   -h, --help             이 도움말을 출력합니다.
-  --url·--code는 환경 변수 BRIEFICK_URL·PAIRING_CODE로도 줄 수 있습니다.
+  --url과 --code는 각각 환경 변수 BRIEFICK_URL, PAIRING_CODE로도 줄 수 있습니다.
 
-위임이 거부되면(RP의 constraint_denied)
-  constraints_missing·malformed·not_atomic   그 위임은 쓸 수 없습니다. 지우고 새 승인을 기다립니다.
-  constraints_unknown_key                    RP가 아직 모르는 제약입니다. 위임은 보관하고 다시 시도하지 않습니다.
-                                             RP가 갱신되면 credentials unhold 후 데몬을 다시 시작하세요.
+RP가 위임을 거부하면(constraint_denied)
+  constraints_missing, _malformed, _not_atomic   그 위임은 쓸 수 없습니다. 지우고 새 승인을 기다립니다.
+  constraints_unknown_key                        RP가 아직 모르는 제약입니다.
+                                                 위임은 지우지 않고 보류하며, 다시 시도하지 않습니다.
+                                                 RP가 갱신되면 credentials unhold를 실행하고 데몬을 다시 시작하세요.
 
-알 수 없는 옵션이 있으면 아무것도 실행하지 않고 끝납니다.`;
+알 수 없는 옵션이 있으면 아무것도 실행하지 않고 끝냅니다.`;
 
 /**
  * The MCP endpoint for an RP, assembled in one place.
