@@ -110,6 +110,7 @@ export function verifyContentAny(content: Buffer, sig: MinisignSignature, keys: 
         `  The release signing key was rotated and this build predates it, so it cannot verify the new one.\n` +
         `  Recover by reinstalling — this needs the minisign tool again, which upgrade otherwise does not:\n` +
         `    brew install minisign   # or: apt install minisign / dnf install minisign\n` +
+        `    # RHEL, CentOS, Rocky, Alma: minisign is in EPEL. Run dnf install epel-release first.\n` +
         `    curl -fsSL -o install.sh https://github.com/METADIUM/platform-agent-js/releases/latest/download/install.sh\n` +
         `    sh install.sh`,
     );

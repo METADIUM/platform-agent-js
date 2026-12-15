@@ -169,7 +169,8 @@ esac
 #    `set -eu` die with `DEST: unbound variable`, and the user gets a SHELL ERROR instead of
 #    guidance (measured).
 
-command -v minisign >/dev/null || {
+require_minisign() {
+  command -v minisign >/dev/null && return 0
   echo "Error (fail-closed): minisign is not installed."
   echo "  This script installs only after verifying the **signature** over SHA256SUMS, and"
   echo "  minisign is what performs that verification."
@@ -177,8 +178,13 @@ command -v minisign >/dev/null || {
   echo "  checksum alone cannot tell you the release was changed, because the checksum file can"
   echo "  be changed with it."
   echo "  Install: brew install minisign  /  apt install minisign  /  dnf install minisign"
+  echo "  RHEL, CentOS, Rocky, Alma: minisign is in EPEL, not the base repos. Enable EPEL first:"
+  echo "    dnf install epel-release && dnf install minisign"
+  echo "    (RHEL itself: https://docs.fedoraproject.org/en-US/epel/getting-started/)"
   state_now
-  exit 1; }
+  exit 1
+}
+require_minisign
 
 BASE="https://github.com/$REPO/releases/download/$VERSION"
 # 🔴 **`trap` REPLACES a handler for the same signal, it does not accumulate.** `$TMP` used to be
