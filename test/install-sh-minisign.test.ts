@@ -42,7 +42,7 @@ function runRequireMinisign(bin: string): Run {
  * PATH holds the fake curl, optionally a fake minisign, and links to the real tools the script
  * needs, never gh: that keeps the script on its curl path.
  */
-function runWholeScript(withMinisign: boolean): Run & { urls: string[] } {
+function runWholeScript(withMinisign: boolean, assets = "[]"): Run & { urls: string[] } {
   const root = mkdtempSync(join(tmpdir(), "agent-install-"));
   const bin = join(root, "bin");
   const log = join(root, "curl.log");
@@ -53,7 +53,7 @@ echo "$url" >> "${log}"
 case "$url" in
   */releases/latest) echo '{"id":1,"tag_name":"v9.9.9"}' ;;
   */releases/1) echo '{"tag_name":"v9.9.9"}' ;;
-  */releases/1/assets) echo '[]' ;;
+  */releases/1/assets) echo '${assets}' ;;
   *) exit 22 ;;
 esac
 `;
@@ -136,5 +136,29 @@ describe("install.sh without minisign", () => {
     const run = runRequireMinisign(bin);
     expect(run.status).toBe(0);
     expect(run.stdout.trim()).toBe("PASSED");
+  });
+});
+
+describe("install.sh right after a release is published", () => {
+  it("says the files may still be uploading when the asset list is empty", () => {
+    // The release-binaries workflow runs on `published`, so for a few minutes the release has no assets.
+    const run = runWholeScript(true);
+    expect(run.status).toBe(1);
+    expect(run.stdout).toContain("has no metapass-agent-");
+    expect(run.stdout).toContain("Try again in a few minutes.");
+  });
+
+  it("control: does not blame the upload when the asset is listed but its download fails", () => {
+    const listed = JSON.stringify(
+      ["darwin-arm64", "darwin-x64", "linux-arm64", "linux-x64"].map((t, i) => ({
+        name: `metapass-agent-${t}`,
+        url: `https://api.github.com/repos/METADIUM/platform-agent-js/releases/assets/${i + 10}`,
+      })),
+    );
+    const run = runWholeScript(true, listed);
+    expect(run.urls.some((u) => u.includes("/releases/assets/")), `curl saw: ${run.urls.join(", ")}`).toBe(true);
+    expect(run.status).toBe(1);
+    expect(run.stdout).toContain("could not fetch");
+    expect(run.stdout).not.toContain("Try again in a few minutes.");
   });
 });

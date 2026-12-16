@@ -10,7 +10,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { MINISIGN_PUBLIC_KEYS } from "./release-key.js";
-import { downloadVerified, freeBytes, latestTag, planUpgrade, type UpgradeIo } from "./upgrade.js";
+import { downloadVerified, freeBytes, latestRelease, planUpgrade, type UpgradeIo } from "./upgrade.js";
 import { createRequire } from "node:module";
 import { pathToFileURL } from "node:url";
 import { hostname } from "node:os";
@@ -1102,8 +1102,8 @@ export async function main(argv: string[]): Promise<number> {
     //    검증은 minisign 바이너리가 아니라 이 런타임이 한다(`src/minisign.ts` 참조).
     const sea = isSeaBinary();
     const current = packageVersion() ?? "0.0.0";
-    const tag = await latestTag({ fetchText: httpText });
-    const plan = planUpgrade({ sea, currentVersion: current, latestTag: tag });
+    const { tag, assets } = await latestRelease({ fetchText: httpText });
+    const plan = planUpgrade({ sea, currentVersion: current, latestTag: tag, latestAssets: assets });
 
     if (plan.action === "not-a-binary") {
       console.log(plan.message);
@@ -1112,6 +1112,14 @@ export async function main(argv: string[]): Promise<number> {
     if (plan.action === "up-to-date") {
       console.log(`이미 최신입니다 — ${plan.version} (릴리스 ${tag})`);
       return 0;
+    }
+    if (plan.action === "not-ready") {
+      // Nothing was replaced. `--check` only reports, so it still exits 0.
+      if (args.check) {
+        console.log(plan.message);
+        return 0;
+      }
+      return fail(plan.message);
     }
     if (args.check) {
       console.log(`업그레이드 가능: ${plan.from} → ${plan.to} (${plan.asset})`);

@@ -7,6 +7,7 @@ import {
   checksumFor,
   downloadVerified,
   isNewer,
+  latestRelease,
   parseVersion,
   planUpgrade,
   UpgradeError,
@@ -54,7 +55,8 @@ describe("which version is newer", () => {
 });
 
 describe("what the command decides to do", () => {
-  const base = { currentVersion: "0.5.4", latestTag: "v0.5.6", platform: "darwin", arch: "arm64" };
+  const released = ["SHA256SUMS", "SHA256SUMS.minisig", "metapass-agent-darwin-arm64", "install.sh"];
+  const base = { currentVersion: "0.5.4", latestTag: "v0.5.6", latestAssets: released, platform: "darwin", arch: "arm64" };
 
   it("🔴 refuses to replace anything when this is npx, not the binary", () => {
     // There is no single file to replace; execPath is the user's node.
@@ -65,6 +67,25 @@ describe("what the command decides to do", () => {
 
   it("does nothing when already on the latest", () => {
     expect(planUpgrade({ ...base, sea: true, currentVersion: "0.5.6" })).toMatchObject({ action: "up-to-date" });
+  });
+
+  it("🔴 waits while the release has no files yet, instead of a bare 404", () => {
+    // The release-binaries workflow runs on `published`: for a few minutes the release has no assets.
+    const plan = planUpgrade({ ...base, sea: true, latestAssets: [] });
+    expect(plan).toMatchObject({ action: "not-ready", to: "0.5.6" });
+    expect(plan).toMatchObject({ missing: ["SHA256SUMS", "SHA256SUMS.minisig", "metapass-agent-darwin-arm64"] });
+    expect(plan).toMatchObject({ message: expect.stringContaining("몇 분 뒤 다시 실행하세요") });
+  });
+
+  it("🔴 waits when only this target's binary is missing", () => {
+    const plan = planUpgrade({ ...base, sea: true, latestAssets: released.filter((n) => !n.endsWith("darwin-arm64")) });
+    expect(plan).toMatchObject({ action: "not-ready", missing: ["metapass-agent-darwin-arm64"] });
+  });
+
+  it("does not ask an up-to-date binary to wait for a release it does not need", () => {
+    expect(planUpgrade({ ...base, sea: true, currentVersion: "0.5.6", latestAssets: [] })).toMatchObject({
+      action: "up-to-date",
+    });
   });
 
   it("plans a replacement with the target's asset", () => {
@@ -120,5 +141,18 @@ describe("what upgrade prints while it works", () => {
     for (const line of lines) {
       expect(line, "a progress line went back to English").toMatch(/[가-힣]/);
     }
+  });
+});
+
+describe("reading the latest release", () => {
+  const fetchOf = (body: unknown) => ({ fetchText: async () => JSON.stringify(body) });
+
+  it("returns the tag and the names of the files it has", async () => {
+    const rel = await latestRelease(fetchOf({ tag_name: "v0.12.1", assets: [{ name: "SHA256SUMS", size: 370 }, { name: "install.sh" }] }));
+    expect(rel).toEqual({ tag: "v0.12.1", assets: ["SHA256SUMS", "install.sh"] });
+  });
+
+  it("reads a release with no assets yet as an empty list", async () => {
+    expect(await latestRelease(fetchOf({ tag_name: "v0.12.1", assets: [] }))).toEqual({ tag: "v0.12.1", assets: [] });
   });
 });

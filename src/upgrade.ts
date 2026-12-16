@@ -84,6 +84,7 @@ export function isNewer(candidate: string, current: string): boolean {
 export type UpgradePlan =
   | { action: "not-a-binary"; message: string }
   | { action: "up-to-date"; version: string }
+  | { action: "not-ready"; to: string; missing: string[]; message: string }
   | { action: "replace"; from: string; to: string; asset: string; target: string };
 
 /**
@@ -97,6 +98,8 @@ export function planUpgrade(opts: {
   sea: boolean;
   currentVersion: string;
   latestTag: string;
+  /** Asset names of that release. Required: without it the upload window below cannot be seen. */
+  latestAssets: readonly string[];
   platform?: string;
   arch?: string;
 }): UpgradePlan {
@@ -113,13 +116,23 @@ export function planUpgrade(opts: {
   }
   const platform = opts.platform ?? process.platform;
   const arch = opts.arch ?? process.arch;
-  return {
-    action: "replace",
-    from: opts.currentVersion,
-    to: opts.latestTag.replace(/^v/, ""),
-    asset: assetName(platform, arch),
-    target: `${platform}-${arch}`,
-  };
+  const to = opts.latestTag.replace(/^v/, "");
+  const asset = assetName(platform, arch);
+  // The release-binaries workflow runs on `published`, so the release exists for a few minutes
+  // before its files do.
+  const missing = ["SHA256SUMS", "SHA256SUMS.minisig", asset].filter((n) => !opts.latestAssets.includes(n));
+  if (missing.length > 0) {
+    return {
+      action: "not-ready",
+      to,
+      missing,
+      message:
+        `v${to} 릴리스에 아직 없는 파일이 있습니다: ${missing.join(", ")}\n` +
+        "  릴리스를 게시한 직후에는 빌드가 파일을 올리는 데 몇 분 걸립니다. 몇 분 뒤 다시 실행하세요.\n" +
+        `  계속 이러면 빌드 결과를 확인하세요: https://github.com/${RELEASE_REPO}/actions/workflows/release-binaries.yml`,
+    };
+  }
+  return { action: "replace", from: opts.currentVersion, to, asset, target: `${platform}-${arch}` };
 }
 
 /** The checksum line for `asset` in a `SHA256SUMS` body. */
@@ -138,12 +151,16 @@ export interface UpgradeIo {
   log(line: string): void;
 }
 
-/** The latest release tag, from the API that works without credentials on a public repository. */
-export async function latestTag(io: Pick<UpgradeIo, "fetchText">): Promise<string> {
+/** The latest release tag and its asset names, from the API that works without credentials on a public repository. */
+export async function latestRelease(io: Pick<UpgradeIo, "fetchText">): Promise<{ tag: string; assets: string[] }> {
   const body = await io.fetchText(`https://api.github.com/repos/${RELEASE_REPO}/releases/latest`);
-  const tag = (JSON.parse(body) as { tag_name?: unknown }).tag_name;
+  const rel = JSON.parse(body) as { tag_name?: unknown; assets?: unknown };
+  const tag = rel.tag_name;
   if (typeof tag !== "string" || tag.length === 0) throw new UpgradeError("the latest release has no tag_name");
-  return tag;
+  const assets = Array.isArray(rel.assets)
+    ? rel.assets.map((a) => (a as { name?: unknown }).name).filter((n): n is string => typeof n === "string")
+    : [];
+  return { tag, assets };
 }
 
 /**
