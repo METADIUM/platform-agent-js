@@ -161,20 +161,20 @@ export async function downloadVerified(
   const base = `${RELEASE_BASE}/download/v${plan.to}`;
   const keys = io.publicKeyTexts.map(parsePublicKey);
 
-  io.log(`  fetching SHA256SUMS and its signature (${plan.to})`);
+  io.log(`  SHA256SUMS와 서명 파일을 받는 중입니다 (${plan.to})`);
   const sumsText = await io.fetchText(`${base}/SHA256SUMS`);
   const sigText = await io.fetchText(`${base}/SHA256SUMS.minisig`);
   verifyContentAny(Buffer.from(sumsText, "utf8"), parseSignature(sigText), keys);
-  io.log("  ✅ signature over SHA256SUMS verified");
+  io.log("  ✅ SHA256SUMS 서명을 확인했습니다");
 
   const expected = checksumFor(sumsText, plan.asset);
-  io.log(`  downloading ${plan.asset} (~110 MB)`);
+  io.log(`  바이너리를 받는 중입니다: ${plan.asset} (약 110 MB)`);
   const binary = await io.fetchBinary(`${base}/${plan.asset}`);
   const actual = createHash("sha256").update(binary).digest("hex");
   if (actual !== expected) {
     throw new UpgradeError(`checksum mismatch for ${plan.asset}: expected ${expected}, got ${actual}`);
   }
-  io.log("  ✅ checksum matches the signed list");
+  io.log("  ✅ 체크섬이 서명된 목록과 일치합니다");
 
   const dir = dirname(destination);
   const staged = join(dir, `.metapass-agent.new.${process.pid}`);

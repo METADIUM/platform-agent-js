@@ -1121,7 +1121,7 @@ export async function main(argv: string[]): Promise<number> {
     const destination = process.execPath;
     const free = freeBytes(dirname(destination));
     if (free !== undefined && free < 300 * 1024 * 1024) {
-      return fail(`여유 공간이 부족합니다 (${Math.round(free / 1048576)} MB) — 교체에 약 300 MB 필요`);
+      return fail(`여유 공간이 부족합니다(${Math.round(free / 1048576)} MB). 교체하려면 약 300 MB가 필요합니다.`);
     }
     console.log(`업그레이드: ${plan.from} → ${plan.to} (${plan.target})`);
     try {
@@ -1129,23 +1129,23 @@ export async function main(argv: string[]): Promise<number> {
     } catch (e) {
       return fail(e instanceof Error ? e.message : String(e));
     }
-    console.log(`  ✅ 교체 완료: ${destination}`);
+    console.log(`  ✅ 바이너리를 교체했습니다: ${destination}`);
 
     // 실행 라인이 바뀌었을 수 있으므로 유닛 재설치 = 새 바이너리로 재기동
     const dir0 = configDir(args.keyFile);
     prepareLogFile(join(dir0, "daemon.log"));
     const r = installUnit(join(dir0, "daemon.log"));
-    console.log(`✅ 유닛 재설치·재시작(${r.kind}): ${r.unitPath}`);
+    console.log(`✅ 데몬 유닛을 다시 설치하고 재시작했습니다(${r.kind}): ${r.unitPath}`);
     for (const n of r.notes) console.log("  " + n);
     // ⚠️ `OS_REASON_CODESIGNING` and `KeepAlive` are launchd words. On Linux this warned about
     //    something that cannot happen and named a mechanism systemd does not have
     //    (`[Briefick]`, 2026-10-01, after installing on pmvm-02). `r.kind` already says which
     //    installer ran — the information was there and the message ignored it.
     if (r.kind === "launchd") {
-      console.log("  ⚠️ launchctl 에 OS_REASON_CODESIGNING 이 찍힐 수 있다 — 정상이다.");
-      console.log("     옛 프로세스를 OS 가 정리한 기록이고, state=running 과 포트 LISTEN 으로 판단한다.");
+      console.log("  ⚠️ launchctl에 OS_REASON_CODESIGNING이 보일 수 있지만 정상입니다.");
+      console.log("     OS가 이전 프로세스를 정리하면서 남긴 기록입니다. state=running이고 포트가 LISTEN 상태면 잘 동작하는 것입니다.");
     } else {
-      console.log("  확인: systemctl --user status metapass-agent-proxy.service — state=running 과 포트 LISTEN 으로 판단한다.");
+      console.log("  확인: systemctl --user status metapass-agent-proxy.service — state=running이고 포트가 LISTEN 상태면 정상입니다.");
     }
     return 0;
   }

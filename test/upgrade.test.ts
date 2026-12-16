@@ -1,5 +1,16 @@
+import { mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { assetName, checksumFor, isNewer, parseVersion, planUpgrade, UpgradeError } from "../src/upgrade.js";
+import {
+  assetName,
+  checksumFor,
+  downloadVerified,
+  isNewer,
+  parseVersion,
+  planUpgrade,
+  UpgradeError,
+} from "../src/upgrade.js";
 
 /**
  * The decisions `upgrade` makes before it touches the network. Everything here is pure, so a
@@ -83,5 +94,31 @@ describe("reading the signed checksum list", () => {
 
   it("🔴 throws when the asset has no entry, rather than installing an unlisted file", () => {
     expect(() => checksumFor(sums, "metapass-agent-darwin-x64")).toThrow(/no entry for/);
+  });
+});
+
+describe("what upgrade prints while it works", () => {
+  // The real v0.5.6 list and signature (see minisign.test.ts), so the signature step passes for real.
+  const root = join(import.meta.dirname, "..");
+  const sums = readFileSync(join(root, "test/fixtures/SHA256SUMS.v0.5.6"), "utf8");
+  const sig = readFileSync(join(root, "test/fixtures/SHA256SUMS.v0.5.6.minisig"), "utf8");
+  const pub = readFileSync(join(root, "minisign.pub"), "utf8");
+
+  it("prints every progress line in Korean, like the rest of the command", async () => {
+    const lines: string[] = [];
+    const io = {
+      fetchText: async (url: string) => (url.endsWith(".minisig") ? sig : sums),
+      // Not the real binary, so the run stops at the checksum: every line before it is printed.
+      fetchBinary: async () => Buffer.from("not the release binary"),
+      publicKeyTexts: [pub],
+      log: (line: string) => lines.push(line),
+    };
+    const plan = { action: "replace" as const, from: "0.5.5", to: "0.5.6", asset: "metapass-agent-linux-x64", target: "linux-x64" };
+    const dest = join(mkdtempSync(join(tmpdir(), "upgrade-")), "metapass-agent");
+    await expect(downloadVerified(plan, dest, io)).rejects.toThrow(/checksum mismatch/);
+    expect(lines.length, "signature fetched, signature verified, binary fetched").toBe(3);
+    for (const line of lines) {
+      expect(line, "a progress line went back to English").toMatch(/[가-힣]/);
+    }
   });
 });
