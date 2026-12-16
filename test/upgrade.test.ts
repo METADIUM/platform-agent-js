@@ -167,6 +167,12 @@ describe("reading the latest release", () => {
     expect(rel.assets).toEqual(["SHA256SUMS"]);
   });
 
+  it("skips an entry that is not an object instead of throwing", async () => {
+    expect((await latestRelease(fetchOf({ tag_name: "v0.12.1", assets: [null, 7, { name: "SHA256SUMS" }] }))).assets).toEqual([
+      "SHA256SUMS",
+    ]);
+  });
+
   it("reads a release with no assets yet as an empty list", async () => {
     expect(await latestRelease(fetchOf({ tag_name: "v0.12.1", assets: [] }))).toEqual({ tag: "v0.12.1", assets: [] });
   });

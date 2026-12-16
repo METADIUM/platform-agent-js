@@ -162,7 +162,8 @@ export async function latestRelease(
   if (typeof tag !== "string" || tag.length === 0) throw new UpgradeError("the latest release has no tag_name");
   // No list means "cannot tell", not "empty": an empty list would make every upgrade wait forever.
   if (!Array.isArray(rel.assets)) return { tag, assets: null };
-  const assets = (rel.assets as { name?: unknown; state?: unknown }[])
+  const assets = (rel.assets as unknown[])
+    .filter((a): a is { name?: unknown; state?: unknown } => typeof a === "object" && a !== null)
     .filter((a) => a.state === undefined || a.state === "uploaded")
     .map((a) => a.name)
     .filter((n): n is string => typeof n === "string");
