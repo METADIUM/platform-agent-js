@@ -144,7 +144,7 @@ describe("install.sh right after a release is published", () => {
     // The release-binaries workflow runs on `published`, so for a few minutes the release has no assets.
     const run = runWholeScript(true);
     expect(run.status).toBe(1);
-    expect(run.stdout).toContain("has no metapass-agent-");
+    expect(run.stdout).toMatch(/metapass-agent-\S+ was not found in the asset list of v9\.9\.9/);
     expect(run.stdout).toContain("Try again in a few minutes.");
   });
 

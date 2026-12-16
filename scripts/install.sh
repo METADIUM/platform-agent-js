@@ -230,8 +230,8 @@ fetch() {
   fi || {
     echo "Error: could not fetch $_name from $VERSION."
     if [ -z "$_u" ]; then
-      echo "  The asset list of $VERSION has no $_name."
-      echo "  Right after a release is published, the build needs a few minutes to upload its files."
+      echo "  $_name was not found in the asset list of $VERSION."
+      echo "  If that release was just published, the build may still be uploading its files."
       echo "  Try again in a few minutes."
     fi
     if [ "$FETCH" = gh ]; then
