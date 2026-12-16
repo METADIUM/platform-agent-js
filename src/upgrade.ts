@@ -98,8 +98,8 @@ export function planUpgrade(opts: {
   sea: boolean;
   currentVersion: string;
   latestTag: string;
-  /** Asset names of that release. Required: without it the upload window below cannot be seen. */
-  latestAssets: readonly string[];
+  /** Asset names of that release, or null when the API gave no list (then only the download checks). */
+  latestAssets: readonly string[] | null;
   platform?: string;
   arch?: string;
 }): UpgradePlan {
@@ -120,7 +120,8 @@ export function planUpgrade(opts: {
   const asset = assetName(platform, arch);
   // The release-binaries workflow runs on `published`, so the release exists for a few minutes
   // before its files do.
-  const missing = ["SHA256SUMS", "SHA256SUMS.minisig", asset].filter((n) => !opts.latestAssets.includes(n));
+  const listed = opts.latestAssets;
+  const missing = listed === null ? [] : ["SHA256SUMS", "SHA256SUMS.minisig", asset].filter((n) => !listed.includes(n));
   if (missing.length > 0) {
     return {
       action: "not-ready",
@@ -152,14 +153,19 @@ export interface UpgradeIo {
 }
 
 /** The latest release tag and its asset names, from the API that works without credentials on a public repository. */
-export async function latestRelease(io: Pick<UpgradeIo, "fetchText">): Promise<{ tag: string; assets: string[] }> {
+export async function latestRelease(
+  io: Pick<UpgradeIo, "fetchText">,
+): Promise<{ tag: string; assets: string[] | null }> {
   const body = await io.fetchText(`https://api.github.com/repos/${RELEASE_REPO}/releases/latest`);
   const rel = JSON.parse(body) as { tag_name?: unknown; assets?: unknown };
   const tag = rel.tag_name;
   if (typeof tag !== "string" || tag.length === 0) throw new UpgradeError("the latest release has no tag_name");
-  const assets = Array.isArray(rel.assets)
-    ? rel.assets.map((a) => (a as { name?: unknown }).name).filter((n): n is string => typeof n === "string")
-    : [];
+  // No list means "cannot tell", not "empty": an empty list would make every upgrade wait forever.
+  if (!Array.isArray(rel.assets)) return { tag, assets: null };
+  const assets = (rel.assets as { name?: unknown; state?: unknown }[])
+    .filter((a) => a.state === undefined || a.state === "uploaded")
+    .map((a) => a.name)
+    .filter((n): n is string => typeof n === "string");
   return { tag, assets };
 }
 

@@ -82,6 +82,10 @@ describe("what the command decides to do", () => {
     expect(plan).toMatchObject({ action: "not-ready", missing: ["metapass-agent-darwin-arm64"] });
   });
 
+  it("goes on to the signed download when the API gave no asset list", () => {
+    expect(planUpgrade({ ...base, sea: true, latestAssets: null })).toMatchObject({ action: "replace" });
+  });
+
   it("does not ask an up-to-date binary to wait for a release it does not need", () => {
     expect(planUpgrade({ ...base, sea: true, currentVersion: "0.5.6", latestAssets: [] })).toMatchObject({
       action: "up-to-date",
@@ -150,6 +154,17 @@ describe("reading the latest release", () => {
   it("returns the tag and the names of the files it has", async () => {
     const rel = await latestRelease(fetchOf({ tag_name: "v0.12.1", assets: [{ name: "SHA256SUMS", size: 370 }, { name: "install.sh" }] }));
     expect(rel).toEqual({ tag: "v0.12.1", assets: ["SHA256SUMS", "install.sh"] });
+  });
+
+  it("🔴 reads a missing assets field as unknown (null), not as an empty list", async () => {
+    expect(await latestRelease(fetchOf({ tag_name: "v0.12.1" }))).toEqual({ tag: "v0.12.1", assets: null });
+  });
+
+  it("leaves out a file that is still uploading", async () => {
+    const rel = await latestRelease(
+      fetchOf({ tag_name: "v0.12.1", assets: [{ name: "SHA256SUMS", state: "uploaded" }, { name: "SHA256SUMS.minisig", state: "starter" }] }),
+    );
+    expect(rel.assets).toEqual(["SHA256SUMS"]);
   });
 
   it("reads a release with no assets yet as an empty list", async () => {
