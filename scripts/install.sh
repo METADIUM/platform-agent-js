@@ -229,6 +229,11 @@ fetch() {
     [ -n "$_u" ] && curl -fsSL -H "Accept: application/octet-stream" "$_u" -o "$_dest"
   fi || {
     echo "Error: could not fetch $_name from $VERSION."
+    if [ -z "$_u" ]; then
+      echo "  $_name was not found in the asset list of $VERSION."
+      echo "  If that release was just published, the build may still be uploading its files."
+      echo "  Try again in a few minutes."
+    fi
     if [ "$FETCH" = gh ]; then
       echo "  Fetching via gh - check your login (\`gh auth login\`) and whether that release"
       echo "  **has the assets**:"
