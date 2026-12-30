@@ -38,6 +38,10 @@ export class SessionUnavailable extends Error {
 
 export const REFRESH_AHEAD_MS = 60_000;
 export const BACKOFF_MAX_MS = 30_000;
+/** A longer Retry-After is capped: the verifier retries an early VC only up to 1 h ahead (§9). */
+export const RETRY_AFTER_MAX_MS = 3_600_000;
+/** With a token in hand, a Retry-After wait ends this long before the token's exp. */
+export const TOKEN_EXPIRY_MARGIN_MS = 5_000;
 
 export interface DelegationSessionOptions {
   key: AgentKey;
@@ -161,7 +165,13 @@ export class DelegationSessionAuth implements CallAuth {
         return;
       }
       this.current = { status: "retrying", expiresAt: this.token?.expiresAt.toISOString(), lastError: String(err.message ?? e) };
-      this.next(this.backoff);
+      // §9: wait at least the verifier's Retry-After, so an early VC costs one exchange, not one every 30 s.
+      const after = err.retryAfterSeconds;
+      let wait = after === undefined ? this.backoff : Math.min(Math.max(after * 1000, this.backoff), RETRY_AFTER_MAX_MS);
+      // A token still in hand is not left to expire while waiting: try again before its exp (Briefick, metapass-saas).
+      const left = this.token ? this.token.expiresAt.getTime() - this.now() : 0;
+      if (left > 0) wait = Math.min(wait, Math.max(this.backoff, left - TOKEN_EXPIRY_MARGIN_MS));
+      this.next(wait);
       this.backoff = Math.min(this.backoff * 2, BACKOFF_MAX_MS);
     }
   }

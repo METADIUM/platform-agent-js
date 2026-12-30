@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import { decodeJwt, decodeProtectedHeader, importJWK, jwtVerify } from "jose";
 import { AgentKey } from "../src/key.js";
-import { BACKOFF_MAX_MS, DelegationSessionAuth, REFRESH_AHEAD_MS, SessionUnavailable } from "../src/delegation-session.js";
+import { BACKOFF_MAX_MS, DelegationSessionAuth, RETRY_AFTER_MAX_MS, TOKEN_EXPIRY_MARGIN_MS, REFRESH_AHEAD_MS, SessionUnavailable } from "../src/delegation-session.js";
 import { SessionExchangeError, type SessionToken } from "../src/session.js";
 import { startDaemon, type RunningDaemon } from "../src/daemon.js";
 
@@ -129,6 +129,64 @@ describe("DelegationSessionAuth", () => {
     for (let i = 0; i < 7; i++) await c.fire();
     expect(c.scheduled.slice(1)).toEqual([1_000, 2_000, 4_000, 8_000, 16_000, BACKOFF_MAX_MS, BACKOFF_MAX_MS]);
     expect(s.state().status).toBe("retrying");
+  });
+
+  /** §9: an early VC answers 503 with Retry-After; waiting it out costs one exchange instead of ~120 (Briefick). */
+  it("waits at least the verifier's Retry-After, capped at 1 h, then backs off as before", async () => {
+    expect(RETRY_AFTER_MAX_MS, "the verifier retries an early VC only up to 1 h ahead").toBe(3_600_000);
+    const c = clock();
+    const answers: (number | undefined)[] = [3300, 7_200, undefined, 0];
+    let calls = 0;
+    const s = new DelegationSessionAuth({
+      key: await AgentKey.generate(), verifier: "v", now: c.now, schedule: c.schedule,
+      exchange: async () => {
+        if (calls < answers.length) throw new SessionExchangeError(503, "temporarily_unavailable", [], answers[calls++]);
+        return token(c, 300);
+      },
+    });
+    await s.start();
+    for (let i = 0; i < answers.length; i++) await c.fire();
+    // 3300 s as asked; 7200 s capped; none → the backoff (4 s by now); 0 → never below the backoff (8 s).
+    expect(c.scheduled.slice(0, 4)).toEqual([3_300_000, RETRY_AFTER_MAX_MS, 4_000, 8_000]);
+    expect(s.state().status).toBe("active");
+  });
+
+  /** A proxy's 503 + Retry-After 300 at refresh time must not let the token in hand expire (Briefick, metapass-saas). */
+  it("retries before the token in hand expires, whatever Retry-After says", async () => {
+    const c = clock();
+    let fail = false;
+    const s = new DelegationSessionAuth({
+      key: await AgentKey.generate(), verifier: "v", now: c.now, schedule: c.schedule,
+      exchange: async () => {
+        if (fail) throw new SessionExchangeError(503, "temporarily_unavailable", [], 300);
+        return token(c, 300);
+      },
+    });
+    await s.start();
+    expect(c.scheduled[0]).toBe(240_000);   // refresh 60 s before exp
+    c.advance(240_000);
+    fail = true;
+    await c.fire();
+    expect(c.scheduled[1], "the wait outlasted the token").toBe(60_000 - TOKEN_EXPIRY_MARGIN_MS);
+    await s.callHeaders("POST", "https://rp.example/mcp", new Uint8Array());   // still usable while waiting
+  });
+
+  /** Under the margin from exp the wait is the backoff, never zero or negative: no tight loop (minipaas E3). */
+  it("waits the backoff when the token in hand is closer to exp than the margin", async () => {
+    const c = clock();
+    let fail = false;
+    const s = new DelegationSessionAuth({
+      key: await AgentKey.generate(), verifier: "v", now: c.now, schedule: c.schedule,
+      exchange: async () => {
+        if (fail) throw new SessionExchangeError(503, "temporarily_unavailable", [], 300);
+        return token(c, 300);
+      },
+    });
+    await s.start();
+    c.advance(297_000);   // 3 s before exp, inside TOKEN_EXPIRY_MARGIN_MS
+    fail = true;
+    await c.fire();
+    expect(c.scheduled[1], "the wait went below the backoff").toBe(1_000);
   });
 
   it("uses the token until exp and never past it", async () => {
