@@ -1,6 +1,6 @@
 {
   "name": "@metadium-did/platform-agent-js",
-  "version": "0.12.2",
+  "version": "0.12.3",
   "agentCompat": "local",
   "agentCompatReceivers": [
     "sso",
