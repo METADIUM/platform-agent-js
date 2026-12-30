@@ -33,6 +33,8 @@ export class SessionExchangeError extends Error {
     readonly status: number,
     readonly error: string,
     readonly reasons: string[],
+    /** A 503's or 429's `Retry-After` in seconds (§9: when an early VC becomes valid); absent if none or not a number. */
+    readonly retryAfterSeconds?: number,
   ) {
     super(`${status} ${error}${reasons.length ? ": " + reasons.join("; ") : ""}`);
   }
@@ -80,5 +82,12 @@ async function refusal(res: Response): Promise<SessionExchangeError> {
   } catch {
     // not JSON: keep the status
   }
-  return new SessionExchangeError(res.status, error, reasons);
+  return new SessionExchangeError(res.status, error, reasons, retryAfter(res));
+}
+
+/** Delay-seconds only: the verifier sends seconds (§9), and an HTTP-date would depend on our clock. */
+function retryAfter(res: Response): number | undefined {
+  if (res.status !== 503 && res.status !== 429) return undefined;
+  const v = res.headers.get("retry-after")?.trim();
+  return v && /^\d{1,10}$/.test(v) ? Number(v) : undefined;
 }

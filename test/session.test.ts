@@ -41,7 +41,7 @@ describe("requestProof", () => {
 
 interface Hit { path: string; headers: http.IncomingHttpHeaders; body: Buffer }
 
-async function verifierStub(tokenAnswer: (h: Hit) => [number, unknown]) {
+async function verifierStub(tokenAnswer: (h: Hit) => [number, unknown] | [number, unknown, Record<string, string>]) {
   const hits: Hit[] = [];
   const srv = http.createServer((req, res) => {
     const chunks: Buffer[] = [];
@@ -49,8 +49,8 @@ async function verifierStub(tokenAnswer: (h: Hit) => [number, unknown]) {
     req.on("end", () => {
       const hit = { path: req.url ?? "", headers: req.headers, body: Buffer.concat(chunks) };
       hits.push(hit);
-      const [status, json] = hit.path === "/agent/nonce" ? [200, { c_nonce: "n-1", expires_in: 60 }] : tokenAnswer(hit);
-      res.writeHead(status, { "content-type": "application/json" });
+      const [status, json, headers] = hit.path === "/agent/nonce" ? [200, { c_nonce: "n-1", expires_in: 60 }] : tokenAnswer(hit);
+      res.writeHead(status, { "content-type": "application/json", ...headers });
       res.end(JSON.stringify(json));
     });
   });
@@ -120,6 +120,25 @@ describe("exchangeSessionToken (§9)", () => {
       const e = await exchangeSessionToken({ verifierUrl: s.url, vc: vc(), rp: "paas", key }).catch((x) => x);
       expect(e).toBeInstanceOf(SessionExchangeError);
       expect([e.status, e.error, e.dropVc]).toEqual([status, error, drop]);
+    }
+  });
+
+  it("reads Retry-After seconds from a 503 or 429, and nothing else", async () => {
+    const key = await AgentKey.generate();
+    for (const [status, header, want] of [
+      [503, "3300", 3300],
+      [429, " 7 ", 7],
+      [503, "0", 0],
+      [503, "Wed, 21 Oct 2026 07:28:00 GMT", undefined],
+      [503, "-5", undefined],
+      [503, "1.5", undefined],
+      [503, "99999999999", undefined],
+      [400, "60", undefined],
+    ] as const) {
+      const s = await verifierStub(() => [status, { error: "e" }, { "retry-after": header }]);
+      stubs.push(s);
+      const e = await exchangeSessionToken({ verifierUrl: s.url, vc: vc(), rp: "paas", key }).catch((x) => x);
+      expect(e.retryAfterSeconds, `${status} Retry-After: ${header}`).toBe(want);
     }
   });
 });
