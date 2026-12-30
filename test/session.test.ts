@@ -3,7 +3,7 @@ import http from "node:http";
 import { createHash } from "node:crypto";
 import { decodeProtectedHeader, decodeJwt, jwtVerify, importJWK } from "jose";
 import { AgentKey } from "../src/key.js";
-import { exchangeSessionToken, SessionExchangeError } from "../src/session.js";
+import { exchangeSessionToken, RETRY_AFTER_UNEXPLAINED_MAX_S, SessionExchangeError } from "../src/session.js";
 
 /** spec agent-delegation §11: the request proof, wire-compatible with platform-java AgentRequestProof. */
 describe("requestProof", () => {
@@ -60,9 +60,9 @@ async function verifierStub(tokenAnswer: (h: Hit) => [number, unknown] | [number
 }
 
 /** A minimal SD-JWT VC: an issuer JWT and one disclosure. The stub doesn't verify it; this tests the client. */
-function vc(): string {
+function vc(claims: Record<string, unknown> = {}): string {
   const b64 = (o: unknown) => Buffer.from(JSON.stringify(o)).toString("base64url");
-  return `${b64({ alg: "ES256", typ: "dc+sd-jwt" })}.${b64({ iss: "did:jwk:x", _sd: [] })}.sig~${b64(["s", "note", "x"])}~`;
+  return `${b64({ alg: "ES256", typ: "dc+sd-jwt" })}.${b64({ iss: "did:jwk:x", _sd: [], ...claims })}.sig~${b64(["s", "note", "x"])}~`;
 }
 
 const stubs: { close: () => Promise<void> }[] = [];
@@ -126,7 +126,7 @@ describe("exchangeSessionToken (§9)", () => {
   it("reads Retry-After seconds from a 503 or 429, and nothing else", async () => {
     const key = await AgentKey.generate();
     for (const [status, header, want] of [
-      [503, "3300", 3300],
+      [503, "300", 300],
       [429, " 7 ", 7],
       [503, "0", 0],
       [503, "Wed, 21 Oct 2026 07:28:00 GMT", undefined],
@@ -139,6 +139,26 @@ describe("exchangeSessionToken (§9)", () => {
       stubs.push(s);
       const e = await exchangeSessionToken({ verifierUrl: s.url, vc: vc(), rp: "paas", key }).catch((x) => x);
       expect(e.retryAfterSeconds, `${status} Retry-After: ${header}`).toBe(want);
+    }
+  });
+
+  /** A proxy's 503 with a long Retry-After must not stall the agent: only our own early VC explains a long wait. */
+  it("honours a Retry-After over 5 min only up to when its own VC starts", async () => {
+    expect(RETRY_AFTER_UNEXPLAINED_MAX_S, "the longest wait a 503 can impose without an early VC").toBe(300);
+    const key = await AgentKey.generate();
+    const now = Math.floor(Date.now() / 1000);
+    for (const [label, claims, want] of [
+      ["a VC already valid", { iat: now - 60 }, 300],
+      ["no iat or nbf", {}, 300],
+      ["iat 1 h ahead", { iat: now + 3600 }, [3599, 3600]],
+      ["nbf 20 min ahead", { iat: now, nbf: now + 1200 }, [1199, 1200]],
+    ] as const) {
+      const s = await verifierStub(() => [503, { error: "temporarily_unavailable" }, { "retry-after": "3600" }]);
+      stubs.push(s);
+      const e = await exchangeSessionToken({ verifierUrl: s.url, vc: vc(claims), rp: "paas", key }).catch((x) => x);
+      const got = e.retryAfterSeconds as number;
+      if (typeof want === "number") expect(got, label).toBe(want);
+      else expect(got >= want[0] && got <= want[1], `${label}: ${got}`).toBe(true);
     }
   });
 });
