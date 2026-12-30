@@ -171,6 +171,24 @@ describe("DelegationSessionAuth", () => {
     await s.callHeaders("POST", "https://rp.example/mcp", new Uint8Array());   // still usable while waiting
   });
 
+  /** Under the margin from exp the wait is the backoff, never zero or negative: no tight loop (minipaas E3). */
+  it("waits the backoff when the token in hand is closer to exp than the margin", async () => {
+    const c = clock();
+    let fail = false;
+    const s = new DelegationSessionAuth({
+      key: await AgentKey.generate(), verifier: "v", now: c.now, schedule: c.schedule,
+      exchange: async () => {
+        if (fail) throw new SessionExchangeError(503, "temporarily_unavailable", [], 300);
+        return token(c, 300);
+      },
+    });
+    await s.start();
+    c.advance(297_000);   // 3 s before exp, inside TOKEN_EXPIRY_MARGIN_MS
+    fail = true;
+    await c.fire();
+    expect(c.scheduled[1], "the wait went below the backoff").toBe(1_000);
+  });
+
   it("uses the token until exp and never past it", async () => {
     const c = clock();
     const s = new DelegationSessionAuth({ key: await AgentKey.generate(), verifier: "https://sso.example", exchange: async () => token(c, 300), now: c.now, schedule: c.schedule });
