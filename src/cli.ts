@@ -190,7 +190,7 @@ export function clearCredential(store: AgentStore, data: KeyStore, url: string, 
   return had;
 }
 
-interface DaemonSessionView {
+export interface DaemonSessionView {
   alias: string;
   connected: boolean;
   pendingReason?: string;
@@ -222,6 +222,27 @@ async function daemonSessions(port: number, token: string): Promise<DaemonSessio
   } catch {
     return null;
   }
+}
+
+/** How to make a running daemon pick up a config change. */
+export function restartHint(): string {
+  return `서비스로 설치했다면 ${invocation()} up --install, 아니면 실행 중인 up 을 멈추고 다시 실행`;
+}
+
+/**
+ * A line when the running daemon does not serve this RP (or this route of it) although the config or store has it:
+ * the daemon reads both once at start, so an `add` or a pickup saved after that is not served until a restart.
+ * Null when the daemon serves it, when the daemon can't be asked ({@code live} null), or when the RP was left out at
+ * start for a store clash (that has its own message, and a restart would not change it).
+ */
+export function notServedLine(
+  live: readonly DaemonSessionView[] | null, alias: string, route: string | null, clashed: boolean,
+): string | null {
+  if (live === null || clashed) return null;
+  const t = live.find((x) => x.alias === alias);
+  if (t && (route === null || !t.routes || t.routes.some((r) => r.route === route))) return null;
+  const what = t ? `경로 ${route}` : "이 RP";
+  return `⚠ 실행 중인 데몬이 ${what}를 모릅니다(데몬 시작 뒤 추가됨) → 재시작: ${restartHint()}`;
 }
 
 /** One line on the session, or null when it is healthy (the delegation line already says enough). */
@@ -994,8 +1015,7 @@ export async function main(argv: string[]): Promise<number> {
     }
     // A running daemon keeps the config it started with: a converted RP would still poll the old path (Briefick B5).
     if (await daemonAnswers(port, token)) {
-      console.log(`\n⚠ 실행 중인 데몬은 이전 설정으로 돕니다 — 재시작해야 반영됩니다: ` +
-        `서비스로 설치했다면 ${invocation()} up --install, 아니면 실행 중인 up 을 멈추고 다시 실행`);
+      console.log(`\n⚠ 실행 중인 데몬은 이전 설정으로 돕니다 — 재시작해야 반영됩니다: ${restartHint()}`);
     } else {
       console.log(`\n데몬 실행: ${invocation()} up`);
     }
@@ -1058,15 +1078,18 @@ export async function main(argv: string[]): Promise<number> {
         ? `✗ 위임 만료(${until.toISOString()}) → 지갑 재승인 필요`
         : (leftMs < 24 * 3600_000 ? "⚠ 위임 만료 임박 " : "✓ 위임 유효 ") + `(${formatLeft(leftMs)} 남음)`;
     };
+    const clashed = new Set(splitSharingStore(cfg.rps).skipped.map(({ rp }) => rp.alias));
     for (const rp of cfg.rps) {
       if (!rp.verifierUrl) {
         console.log(`  ${rp.alias.padEnd(10)} ✗ ${v0TargetMessage(rp)}`);
         continue;
       }
       const live = sessions?.find((t) => t.alias === rp.alias);
+      const stale = notServedLine(sessions, rp.alias, null, clashed.has(rp.alias));
       const routes = slotsOf(data?.credentials, rp.url);
       if (routes.length === 0) {
         console.log(`  ${rp.alias.padEnd(10)} ${delegationLine(data?.credentials?.[rp.url], data?.held?.[rp.url])}`);
+        if (stale) console.log(`  ${"".padEnd(10)} ${stale}`);
         const sess = sessionLine(live);
         if (sess) console.log(`  ${"".padEnd(10)} ${sess}`);
         console.log(`  ${"".padEnd(10)} ${mcpAddCommand(rp.alias, port, shownToken(token, dir, Boolean(process.stdout.isTTY)), cfg.rps.length === 1)}`);
@@ -1077,6 +1100,8 @@ export async function main(argv: string[]): Promise<number> {
       for (const { route, value: cred } of routes) {
         const name = `${rp.alias}/${route}`;
         console.log(`  ${name.padEnd(10)} ${delegationLine(cred, data?.held?.[slotKey(rp.url, route)])}`);
+        const staleRoute = stale ?? notServedLine(sessions, rp.alias, route, clashed.has(rp.alias));
+        if (staleRoute) console.log(`  ${"".padEnd(10)} ${staleRoute}`);
         const sess = sessionLine(live?.routes?.find((r) => r.route === route));
         if (sess) console.log(`  ${"".padEnd(10)} ${sess}`);
         const shown = shownToken(token, dir, Boolean(process.stdout.isTTY));
