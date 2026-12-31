@@ -1104,9 +1104,11 @@ export async function main(argv: string[]): Promise<number> {
       const clashLine = clash ? `✗ ${sharingStoreMessage(clash)}` : null;
       const routes = slotsOf(data?.credentials, rp.url);
       if (routes.length === 0) {
-        console.log(`  ${rp.alias.padEnd(10)} ${delegationLine(data?.credentials?.[rp.url], data?.held?.[rp.url])}`);
+        const legacy = data?.credentials?.[rp.url];
+        const refused = droppedVcLine(data?.dropped, rp.url, legacy);
+        console.log(`  ${rp.alias.padEnd(10)} ${refused ?? delegationLine(legacy, data?.held?.[rp.url])}`);
         if (clashLine) console.log(`  ${"".padEnd(10)} ${clashLine}`);
-        if (stale) console.log(`  ${"".padEnd(10)} ${stale}`);
+        if (stale && !refused) console.log(`  ${"".padEnd(10)} ${stale}`);
         const sess = sessionLine(live);
         if (sess) console.log(`  ${"".padEnd(10)} ${sess}`);
         console.log(`  ${"".padEnd(10)} ${mcpAddCommand(rp.alias, port, shownToken(token, dir, Boolean(process.stdout.isTTY)), cfg.rps.length === 1)}`);
@@ -1114,6 +1116,8 @@ export async function main(argv: string[]): Promise<number> {
       }
       // §15: one line per route; with several, each needs its own MCP registration.
       const single = routes.length === 1;
+      // The RP-level restart line goes under the first route a restart would use; none if every VC was refused.
+      const staleAt = stale ? routes.find((r) => !droppedVcLine(data?.dropped, rp.url, r.value))?.route : undefined;
       for (const { route, value: cred } of routes) {
         const name = `${rp.alias}/${route}`;
         const dropped = droppedVcLine(data?.dropped, rp.url, cred);
@@ -1121,8 +1125,8 @@ export async function main(argv: string[]): Promise<number> {
         console.log(`  ${name.padEnd(10)} ${dropped ?? delegationLine(cred, data?.held?.[slotKey(rp.url, route)])}`);
         const first = route === routes[0].route;
         if (clashLine && first) console.log(`  ${"".padEnd(10)} ${clashLine}`);
-        // A route-level restart hint is wrong for a refused VC; the RP-level one still holds for the other routes.
-        const staleRoute = stale ? (first ? stale : null)
+        // A route-level restart hint is wrong for a refused VC.
+        const staleRoute = stale ? (route === staleAt ? stale : null)
           : (dropped ? null : notServedLine(sessions, rp.alias, route, clashWith.has(rp.alias)));
         if (staleRoute) console.log(`  ${"".padEnd(10)} ${staleRoute}`);
         const sess = sessionLine(live?.routes?.find((r) => r.route === route));
