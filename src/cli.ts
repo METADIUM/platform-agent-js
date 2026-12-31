@@ -348,6 +348,11 @@ function withDropped(list: KeyStore["dropped"], url: string, entry: DroppedVc, n
   return { ...(list ?? {}), [url]: [...kept, entry] };
 }
 
+/** An RP the daemon doesn't know whose every VC was refused: a new approval is collected only by a restarted daemon. */
+export function collectAfterApprovalLine(): string {
+  return `⚠ 실행 중인 데몬이 이 RP를 모릅니다 → 지갑에서 새 위임을 승인한 뒤 재시작해야 회수합니다: ${restartHint()}`;
+}
+
 /** A stored VC this agent saw refused: the daemon never presents it, restart or not, so no restart is suggested. */
 export function droppedVcLine(list: KeyStore["dropped"], url: string, vc: string | undefined, nowS: number = Date.now() / 1000): string | null {
   if (!vc || !liveDropped(list, url, nowS).some((d) => d.digest === vcDigest(vc))) return null;
@@ -1108,7 +1113,7 @@ export async function main(argv: string[]): Promise<number> {
         const refused = droppedVcLine(data?.dropped, rp.url, legacy);
         console.log(`  ${rp.alias.padEnd(10)} ${refused ?? delegationLine(legacy, data?.held?.[rp.url])}`);
         if (clashLine) console.log(`  ${"".padEnd(10)} ${clashLine}`);
-        if (stale && !refused) console.log(`  ${"".padEnd(10)} ${stale}`);
+        if (stale) console.log(`  ${"".padEnd(10)} ${refused ? collectAfterApprovalLine() : stale}`);
         const sess = sessionLine(live);
         if (sess) console.log(`  ${"".padEnd(10)} ${sess}`);
         console.log(`  ${"".padEnd(10)} ${mcpAddCommand(rp.alias, port, shownToken(token, dir, Boolean(process.stdout.isTTY)), cfg.rps.length === 1)}`);
@@ -1116,8 +1121,11 @@ export async function main(argv: string[]): Promise<number> {
       }
       // §15: one line per route; with several, each needs its own MCP registration.
       const single = routes.length === 1;
-      // The RP-level restart line goes under the first route a restart would use; none if every VC was refused.
-      const staleAt = stale ? routes.find((r) => !droppedVcLine(data?.dropped, rp.url, r.value))?.route : undefined;
+      // The RP-level restart line goes under the first route a restart would use. With every VC refused it goes under
+      // the last route: only `up` starts an RP's pickup, so even a new approval needs the restart to be collected.
+      const usable = routes.find((r) => !droppedVcLine(data?.dropped, rp.url, r.value));
+      const staleAt = stale ? (usable ?? routes[routes.length - 1]).route : undefined;
+      const staleText = usable ? stale : collectAfterApprovalLine();
       for (const { route, value: cred } of routes) {
         const name = `${rp.alias}/${route}`;
         const dropped = droppedVcLine(data?.dropped, rp.url, cred);
@@ -1126,7 +1134,7 @@ export async function main(argv: string[]): Promise<number> {
         const first = route === routes[0].route;
         if (clashLine && first) console.log(`  ${"".padEnd(10)} ${clashLine}`);
         // A route-level restart hint is wrong for a refused VC.
-        const staleRoute = stale ? (route === staleAt ? stale : null)
+        const staleRoute = stale ? (route === staleAt ? staleText : null)
           : (dropped ? null : notServedLine(sessions, rp.alias, route, clashWith.has(rp.alias)));
         if (staleRoute) console.log(`  ${"".padEnd(10)} ${staleRoute}`);
         const sess = sessionLine(live?.routes?.find((r) => r.route === route));

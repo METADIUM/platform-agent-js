@@ -2,7 +2,7 @@ import { describe, it, expect, afterEach, vi } from "vitest";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { droppedVcLine, main, notServedLine, restartHint, sharingStoreMessage, vcDigest, type DaemonSessionView } from "../src/cli.js";
+import { collectAfterApprovalLine, droppedVcLine, main, notServedLine, restartHint, sharingStoreMessage, vcDigest, type DaemonSessionView } from "../src/cli.js";
 import { ensureToken, saveConfig } from "../src/config.js";
 import { startDaemon, type DaemonTarget } from "../src/daemon.js";
 import { openStore } from "../src/keystore.js";
@@ -185,18 +185,22 @@ describe("status: the line reaches the output", () => {
     expect(out.filter((l) => l.includes("재시작해도 같음")), out.join("\n")).toHaveLength(1);
   });
 
-  it("an RP unknown to the daemon gets no restart line when every VC it holds was refused", async () => {
+  it("an RP unknown to the daemon whose every VC was refused is told to approve, then restart to collect", async () => {
     const url = "https://pdem.example.com";
     const out = await statusWith([target("briefick", [])],
       [{ alias: "briefick", url: "https://briefick.example.com", verifierUrl: "https://verifier.example.com" },
         { alias: "pdem", url, verifierUrl: "https://verifier.example.com" }],
       { [slotKey(url, "read")]: "vc-read", [slotKey(url, "write")]: "vc-write" },
       { dropped: { [url]: [{ digest: vcDigest("vc-read"), exp: null }, { digest: vcDigest("vc-write"), exp: null }] } });
-    expect(out.filter((l) => l.includes("실행 중인 데몬이")), "a restart would use nothing:\n" + out.join("\n")).toEqual([]);
+    // Only `up` starts an RP's pickup, so a new approval for this RP is collected only after a restart (metapass-saas).
+    const lines = out.flatMap((l, i) => (l.includes("실행 중인 데몬이") ? [i] : []));
+    expect(lines.length, "one RP-level line:\n" + out.join("\n")).toBe(1);
+    expect(out[lines[0]], "approve first, then restart:\n" + out.join("\n")).toContain(collectAfterApprovalLine());
+    expect(out[lines[0] - 1], "after the last refused route:\n" + out.join("\n")).toMatch(/^\s+pdem\/write\s/);
     expect(out.filter((l) => l.includes("재시작해도 같음")), out.join("\n")).toHaveLength(2);
   });
 
-  it("a refused VC in the legacy per-RP slot is named as refused too, with no restart line", async () => {
+  it("a refused VC in the legacy per-RP slot is named as refused too, and the RP told to approve, then restart", async () => {
     const url = "https://pdem.example.com";
     const out = await statusWith([target("briefick", [])],
       [{ alias: "briefick", url: "https://briefick.example.com", verifierUrl: "https://verifier.example.com" },
@@ -206,7 +210,7 @@ describe("status: the line reaches the output", () => {
     const refused = out.filter((l) => l.includes("재시작해도 같음"));
     expect(refused.length, out.join("\n")).toBe(1);
     expect(refused[0], "in place of pdem's delegation line:\n" + out.join("\n")).toMatch(/^\s+pdem\s/);
-    expect(out.filter((l) => l.includes("실행 중인 데몬이")), out.join("\n")).toEqual([]);
+    expect(out.filter((l) => l.includes("실행 중인 데몬이")), out.join("\n")).toEqual([`  ${"".padEnd(10)} ${collectAfterApprovalLine()}`]);
   });
 });
 
