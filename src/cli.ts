@@ -242,7 +242,7 @@ export function notServedLine(
   const t = live.find((x) => x.alias === alias);
   if (t && (route === null || !t.routes || t.routes.some((r) => r.route === route))) return null;
   const what = t ? `경로 ${route}` : "이 RP";
-  return `⚠ 실행 중인 데몬이 ${what}를 모릅니다(데몬 시작 뒤 추가됨) → 재시작: ${restartHint()}`;
+  return `⚠ 실행 중인 데몬이 ${what}를 모릅니다(데몬 시작 뒤 추가·변경됨) → 재시작: ${restartHint()}`;
 }
 
 /** One line on the session, or null when it is healthy (the delegation line already says enough). */
@@ -1062,6 +1062,7 @@ export async function main(argv: string[]): Promise<number> {
     } catch {
       // stopped
     }
+    // Store before /status: a route the daemon adds in between is then served, not reported (notServedLine).
     const sessions = await daemonSessions(port, token);
     console.log(`에이전트 지문 ${key ? groupFingerprint(key.fingerprint) : "(키 없음)"}  ·  daemon: ${daemon}`);
     if (cfg.rps.length === 0) {
