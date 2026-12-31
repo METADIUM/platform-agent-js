@@ -99,8 +99,9 @@ Claude Code ──(local token, 127.0.0.1)──▶ daemon ──(Delegation tok
   only the authorization headers are set by the daemon.
 - **Limits the RP enforces** (§11.1) are kept: a delegation the RP cannot use is dropped, and one
   whose limits the RP does not understand yet is held until `credentials unhold`. A dropped VC is
-  never presented again, even after a restart; `credentials undrop --url <RP>` clears that record
-  if the RP refused it by mistake and has since been fixed.
+  deleted and not presented again, even after a restart. If the RP refused it by mistake and has
+  since been fixed, `credentials undrop --url <RP>` clears that record, so pickup or
+  `credentials import` can bring the VC back.
 
 ## Install the CLI (single binary)
 

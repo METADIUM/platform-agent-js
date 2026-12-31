@@ -17,12 +17,12 @@ describe("credentials undrop", () => {
     for (const f of closers.splice(0).reverse()) f();
   });
 
-  async function setup(dropped: Record<string, unknown> | undefined) {
+  async function setup(dropped: Record<string, unknown> | undefined, extra: Record<string, unknown> = {}) {
     const d = mkdtempSync(join(tmpdir(), "mpa-undrop-"));
     closers.push(() => rmSync(d, { recursive: true, force: true }));
     const keyFile = join(d, "key.json");
     const store = openStore({ backend: "file", keyFile });
-    store.save({ privateJwk: await (await AgentKey.generate()).exportPrivateJwk(), ...(dropped ? { dropped } : {}) } as never);
+    store.save({ privateJwk: await (await AgentKey.generate()).exportPrivateJwk(), ...(dropped ? { dropped } : {}), ...extra } as never);
     const out: string[] = [];
     const err: string[] = [];
     const l = vi.spyOn(console, "log").mockImplementation((...a) => void out.push(a.join(" ")));
@@ -31,16 +31,28 @@ describe("credentials undrop", () => {
     return { d, keyFile, store, out, err };
   }
 
-  it("clears the refused record of that RP only", async () => {
+  it("clears the refused record of that RP only, and nothing else in the store", async () => {
+    const credentials = { [slotKey(url, "read")]: "kept-vc~", [slotKey(other, "read")]: "other-vc~" };
+    const held = { [slotKey(url, "write")]: { credential: "held-vc~", error: "constraint_unknown" } };
     const t = await setup({
       [url]: [{ digest: vcDigest(vc), exp: null }, { digest: vcDigest("x~"), exp: null }],
       [other]: [{ digest: vcDigest("y~"), exp: null }],
-    });
+    }, { credentials, held });
     expect(await main(["credentials", "undrop", "--url", url + "/", "--key-file", t.keyFile])).toBe(0);
     const dropped = t.store.load()?.dropped;
     expect(dropped?.[url], "the RP's entries must be gone").toBeUndefined();
     expect(dropped?.[other], "another RP's entries must stay").toHaveLength(1);
     expect(t.out.join("\n")).toContain("2건");
+    expect(t.store.load()?.credentials, "stored VCs are not the refused record").toEqual(credentials);
+    expect(t.store.load()?.held, "held VCs are not the refused record").toEqual(held);
+    // The refused VC was deleted when it was dropped: the line must not promise a restart alone brings it back.
+    expect(t.out.join("\n"), "the line must say how the VC comes back").toContain("credentials import");
+  });
+
+  it("refuses --route: the record is kept per RP", async () => {
+    const t = await setup({ [url]: [{ digest: vcDigest(vc), exp: null }] });
+    expect(await main(["credentials", "undrop", "--url", url, "--route", "read", "--key-file", t.keyFile])).not.toBe(0);
+    expect(t.store.load()?.dropped?.[url], "nothing cleared on a refused call").toHaveLength(1);
   });
 
   it("says there is nothing to clear, and changes nothing", async () => {
