@@ -182,6 +182,8 @@ describe("status: the line reaches the output", () => {
     expect(restart.length, "the other route still needs the restart:\n" + out.join("\n")).toBe(1);
     expect(out[restart[0] - 1], "under the route a restart would use, not the refused one:\n" + out.join("\n"))
       .toMatch(/^\s+pdem\/write\s/);
+    expect(out[restart[0]], "a usable route needs only the restart, not a new approval:\n" + out.join("\n"))
+      .not.toContain(collectAfterApprovalLine());
     expect(out.filter((l) => l.includes("재시작해도 같음")), out.join("\n")).toHaveLength(1);
   });
 
