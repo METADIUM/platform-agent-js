@@ -1116,15 +1116,15 @@ export async function main(argv: string[]): Promise<number> {
       const single = routes.length === 1;
       for (const { route, value: cred } of routes) {
         const name = `${rp.alias}/${route}`;
-        console.log(`  ${name.padEnd(10)} ${delegationLine(cred, data?.held?.[slotKey(rp.url, route)])}`);
+        const dropped = droppedVcLine(data?.dropped, rp.url, cred);
+        // In place of the delegation line: a refused VC is not "valid" however long it has left.
+        console.log(`  ${name.padEnd(10)} ${dropped ?? delegationLine(cred, data?.held?.[slotKey(rp.url, route)])}`);
         const first = route === routes[0].route;
         if (clashLine && first) console.log(`  ${"".padEnd(10)} ${clashLine}`);
-        const dropped = droppedVcLine(data?.dropped, rp.url, cred);
         // A route-level restart hint is wrong for a refused VC; the RP-level one still holds for the other routes.
         const staleRoute = stale ? (first ? stale : null)
           : (dropped ? null : notServedLine(sessions, rp.alias, route, clashWith.has(rp.alias)));
         if (staleRoute) console.log(`  ${"".padEnd(10)} ${staleRoute}`);
-        if (dropped) console.log(`  ${"".padEnd(10)} ${dropped}`);
         const sess = sessionLine(live?.routes?.find((r) => r.route === route));
         if (sess) console.log(`  ${"".padEnd(10)} ${sess}`);
         const shown = shownToken(token, dir, Boolean(process.stdout.isTTY));

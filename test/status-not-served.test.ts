@@ -156,14 +156,19 @@ describe("status: the line reaches the output", () => {
   it("a refused VC saved after the daemon started is named as refused, with no restart hint", async () => {
     const url = "https://pdem.example.com";
     const nowS = Math.floor(Date.now() / 1000);
+    // Three days left: the delegation line alone would read "✓ 위임 유효".
+    const vcWrite = `h.${Buffer.from(JSON.stringify({ exp: nowS + 3 * 86400 })).toString("base64url")}.s~`;
     const out = await statusWith([target("pdem", ["read"])],
       [{ alias: "pdem", url, verifierUrl: "https://verifier.example.com" }],
-      { [slotKey(url, "read")]: "vc-read", [slotKey(url, "write")]: "vc-write" },
-      { dropped: { [url]: [{ digest: vcDigest("vc-write"), exp: nowS + 3600 }] } });
+      { [slotKey(url, "read")]: "vc-read", [slotKey(url, "write")]: vcWrite },
+      { dropped: { [url]: [{ digest: vcDigest(vcWrite), exp: nowS + 3600 }] } });
+    expect(out.join("\n"), "a refused VC must not read as valid").not.toMatch(/pdem\/write\s+✓/);
     expect(out.filter((l) => l.includes("실행 중인 데몬이")), "a restart would not use a refused VC:\n" + out.join("\n")).toEqual([]);
-    const refused = out.flatMap((l, i) => (l.includes("재시작해도 같음") ? [i] : []));
+    const refused = out.filter((l) => l.includes("재시작해도 같음"));
     expect(refused.length, "one refused line:\n" + out.join("\n")).toBe(1);
-    expect(out[refused[0] - 1], out.join("\n")).toMatch(/^\s+pdem\/write\s/);
+    expect(refused[0], "the refusal replaces pdem/write's delegation line:\n" + out.join("\n")).toMatch(/^\s+pdem\/write\s/);
+    expect(out.filter((l) => /^\s+pdem\/write\s/.test(l) && l.includes("위임")).length,
+      "no second delegation line (e.g. '✓ 위임 유효') for the refused VC:\n" + out.join("\n")).toBe(1);
   });
 
   it("an RP unknown to the daemon keeps its restart line when one of its routes holds a refused VC", async () => {
