@@ -740,6 +740,10 @@ export const helpText = (inv: string = invocation()): string => `metapass-agent 
                                         [--route <경로>] 생략하면 그 위임의 첫 scope를 씁니다.
   credentials unhold --url <RP>         보류한 위임을 다시 씁니다. [--route <경로>]
                                         RP가 갱신된 뒤에 실행하세요.
+  credentials undrop --url <RP>         RP가 거절한 위임 VC의 기록을 지웁니다.
+                                        RP가 잘못 거절했고 그 뒤 고쳐졌을 때만 쓰세요.
+                                        거절된 VC는 이미 지워졌으니 RP 회수나 import로 다시 받으세요.
+                                        다시 거절되면 또 기록됩니다.
   route rename --url <RP> <경로> <새 이름>
                                         위임 경로의 이름을 바꿉니다.
                                         같은 경로로 새 위임이 오면 이전 위임을 대신합니다.
@@ -914,7 +918,26 @@ export async function main(argv: string[]): Promise<number> {
       console.log(`✅ 보류 해제(${gone.length}건): ${url} — 데몬 재시작 후 다시 제시합니다`);
       return 0;
     }
-    if (args.sub !== "clear") return fail("사용: credentials clear|import|unhold [--url <RP>]");
+    if (args.sub === "undrop") {
+      const url = args.url?.replace(/\/+$/, "");
+      if (!url) return fail("사용: credentials undrop --url <RP> — RP 가 거절한 위임 VC 의 기록을 지웁니다(그 RP 를 고친 뒤)");
+      if (args.route) return fail("거절 기록은 RP 단위라 --route 를 받지 않습니다: credentials undrop --url <RP>");
+      const store = openAgentStore(args);
+      const data = store.load();
+      const gone = data?.dropped?.[url] ?? [];
+      if (!data?.dropped || gone.length === 0) {
+        console.log(`거절 기록 없음: ${url}`);
+        return 0;
+      }
+      const { [url]: _gone, ...rest } = data.dropped;
+      data.dropped = rest;
+      store.save(data);
+      // Dropping also deleted the VC from the store (persistStopped), so clearing the record alone presents nothing.
+      console.log(`✅ 거절 기록 해제(${gone.length}건): ${url} — 거절된 VC 는 저장소에서 이미 지워졌습니다. ` +
+        `RP 회수가 다시 내주거나 credentials import 로 다시 넣으면 데몬 재시작 후 제시합니다. RP 가 다시 거절하면 또 기록됩니다`);
+      return 0;
+    }
+    if (args.sub !== "clear") return fail("사용: credentials clear|import|unhold|undrop [--url <RP>]");
     const store = openAgentStore(args);
     const data = store.load();
     if (!data?.credentials || Object.keys(data.credentials).length === 0) {
