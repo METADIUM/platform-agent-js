@@ -348,6 +348,17 @@ function withDropped(list: KeyStore["dropped"], url: string, entry: DroppedVc, n
   return { ...(list ?? {}), [url]: [...kept, entry] };
 }
 
+/** An RP the daemon doesn't know whose every VC was refused: a new approval is collected only by a restarted daemon. */
+export function collectAfterApprovalLine(): string {
+  return `⚠ 실행 중인 데몬이 이 RP를 모릅니다 → 지갑에서 새 위임을 승인한 뒤 재시작해야 회수합니다: ${restartHint()}`;
+}
+
+/** A stored VC this agent saw refused: the daemon never presents it, restart or not, so no restart is suggested. */
+export function droppedVcLine(list: KeyStore["dropped"], url: string, vc: string | undefined, nowS: number = Date.now() / 1000): string | null {
+  if (!vc || !liveDropped(list, url, nowS).some((d) => d.digest === vcDigest(vc))) return null;
+  return "✗ RP 가 거절한 위임 VC 라 데몬이 쓰지 않습니다(재시작해도 같음) → 지갑에서 새 위임 승인 필요";
+}
+
 function isDropped(store: AgentStore, data: KeyStore, url: string, vc: string): boolean {
   const digest = vcDigest(vc);
   const nowS = Date.now() / 1000;
@@ -653,15 +664,18 @@ export function addNeedsVerifier(url: string, inv: string = invocation()): strin
   return `--verifier is required: v0 pairing was removed (${V0_REMOVED_ON}). Use: ${readdCommand(url, undefined, inv, true)}`;
 }
 
+/** Why `up` leaves an entry out: it shares `clash`'s VC store. Said by `up` and, per entry, by `status`. */
+export function sharingStoreMessage(clash: DaemonRp): string {
+  return `시작하지 않습니다 — '${clash.alias}' 와 RP 주소가 같고 검증자가 달라 위임 VC 저장소를 공유합니다(서로의 위임을 지웁니다). ` +
+    `설정에서 앞선 '${clash.alias}' 만 시작합니다. 반대로 하려면 remove ${clash.alias} 후 다시 add 하고, 둘 다 쓰려면 키 파일 디렉터리를 나누세요.`;
+}
+
 /** What `up` starts: an entry that shares an earlier one's VC store (same RP URL, another gate) is left out, with the reason. */
 export function targetsFor(
   rps: readonly DaemonRp[], data: KeyStore, store: AgentStore, key: AgentKey, deps?: V1Deps,
 ): DaemonTarget[] {
   const { start, skipped } = splitSharingStore(rps);
-  for (const { rp, clash } of skipped) {
-    console.error(`[${rp.alias}] 시작하지 않습니다 — '${clash.alias}' 와 RP 주소가 같고 검증자가 달라 위임 VC 저장소를 공유합니다(서로의 위임을 지웁니다). ` +
-      `설정에서 앞선 '${clash.alias}' 만 시작했습니다. 반대로 하려면 remove ${clash.alias} 후 다시 add 하고, 둘 다 쓰려면 키 파일 디렉터리를 나누세요.`);
-  }
+  for (const { rp, clash } of skipped) console.error(`[${rp.alias}] ${sharingStoreMessage(clash)}`);
   return start.map((rp) => daemonTargetFor(rp, data, store, key, deps));
 }
 
@@ -876,6 +890,8 @@ export async function main(argv: string[]): Promise<number> {
       const store = openAgentStore(args);
       const { data } = await keyFrom(store);
       const route = args.route ? sanitizeRoute(args.route) : routeFor(vcScope(vc), data.routeNames?.[url]);
+      const refused = droppedVcLine(data.dropped, url, vc);
+      if (refused) return fail(`저장하지 않습니다: ${refused}`);
       data.credentials = { ...(data.credentials ?? {}), [slotKey(url, route)]: vc };
       store.save(data);
       console.log(`✅ 위임 VC 저장: ${url} 경로 ${route} — 데몬 재시작 후 사용`);
@@ -1081,18 +1097,23 @@ export async function main(argv: string[]): Promise<number> {
         ? `✗ 위임 만료(${until.toISOString()}) → 지갑 재승인 필요`
         : (leftMs < 24 * 3600_000 ? "⚠ 위임 만료 임박 " : "✓ 위임 유효 ") + `(${formatLeft(leftMs)} 남음)`;
     };
-    const clashed = new Set(splitSharingStore(cfg.rps).skipped.map(({ rp }) => rp.alias));
+    const clashWith = new Map(splitSharingStore(cfg.rps).skipped.map(({ rp, clash }) => [rp.alias, clash]));
     for (const rp of cfg.rps) {
       if (!rp.verifierUrl) {
         console.log(`  ${rp.alias.padEnd(10)} ✗ ${v0TargetMessage(rp)}`);
         continue;
       }
       const live = sessions?.find((t) => t.alias === rp.alias);
-      const stale = notServedLine(sessions, rp.alias, null, clashed.has(rp.alias));
+      const stale = notServedLine(sessions, rp.alias, null, clashWith.has(rp.alias));
+      const clash = clashWith.get(rp.alias);
+      const clashLine = clash ? `✗ ${sharingStoreMessage(clash)}` : null;
       const routes = slotsOf(data?.credentials, rp.url);
       if (routes.length === 0) {
-        console.log(`  ${rp.alias.padEnd(10)} ${delegationLine(data?.credentials?.[rp.url], data?.held?.[rp.url])}`);
-        if (stale) console.log(`  ${"".padEnd(10)} ${stale}`);
+        const legacy = data?.credentials?.[rp.url];
+        const refused = droppedVcLine(data?.dropped, rp.url, legacy);
+        console.log(`  ${rp.alias.padEnd(10)} ${refused ?? delegationLine(legacy, data?.held?.[rp.url])}`);
+        if (clashLine) console.log(`  ${"".padEnd(10)} ${clashLine}`);
+        if (stale) console.log(`  ${"".padEnd(10)} ${refused ? collectAfterApprovalLine() : stale}`);
         const sess = sessionLine(live);
         if (sess) console.log(`  ${"".padEnd(10)} ${sess}`);
         console.log(`  ${"".padEnd(10)} ${mcpAddCommand(rp.alias, port, shownToken(token, dir, Boolean(process.stdout.isTTY)), cfg.rps.length === 1)}`);
@@ -1100,11 +1121,21 @@ export async function main(argv: string[]): Promise<number> {
       }
       // §15: one line per route; with several, each needs its own MCP registration.
       const single = routes.length === 1;
+      // The RP-level restart line goes under the first route a restart would use. With every VC refused it goes under
+      // the last route: only `up` starts an RP's pickup, so even a new approval needs the restart to be collected.
+      const usable = routes.find((r) => !droppedVcLine(data?.dropped, rp.url, r.value));
+      const staleAt = stale ? (usable ?? routes[routes.length - 1]).route : undefined;
+      const staleText = usable ? stale : collectAfterApprovalLine();
       for (const { route, value: cred } of routes) {
         const name = `${rp.alias}/${route}`;
-        console.log(`  ${name.padEnd(10)} ${delegationLine(cred, data?.held?.[slotKey(rp.url, route)])}`);
-        const staleRoute = stale ? (route === routes[0].route ? stale : null)
-          : notServedLine(sessions, rp.alias, route, clashed.has(rp.alias));
+        const dropped = droppedVcLine(data?.dropped, rp.url, cred);
+        // In place of the delegation line: a refused VC is not "valid" however long it has left.
+        console.log(`  ${name.padEnd(10)} ${dropped ?? delegationLine(cred, data?.held?.[slotKey(rp.url, route)])}`);
+        const first = route === routes[0].route;
+        if (clashLine && first) console.log(`  ${"".padEnd(10)} ${clashLine}`);
+        // A route-level restart hint is wrong for a refused VC.
+        const staleRoute = stale ? (route === staleAt ? staleText : null)
+          : (dropped ? null : notServedLine(sessions, rp.alias, route, clashWith.has(rp.alias)));
         if (staleRoute) console.log(`  ${"".padEnd(10)} ${staleRoute}`);
         const sess = sessionLine(live?.routes?.find((r) => r.route === route));
         if (sess) console.log(`  ${"".padEnd(10)} ${sess}`);

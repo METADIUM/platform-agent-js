@@ -1,8 +1,8 @@
 import { describe, it, expect, afterEach, vi } from "vitest";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { main, notServedLine, restartHint, type DaemonSessionView } from "../src/cli.js";
+import { collectAfterApprovalLine, droppedVcLine, main, notServedLine, restartHint, sharingStoreMessage, vcDigest, type DaemonSessionView } from "../src/cli.js";
 import { ensureToken, saveConfig } from "../src/config.js";
 import { startDaemon, type DaemonTarget } from "../src/daemon.js";
 import { openStore } from "../src/keystore.js";
@@ -80,7 +80,7 @@ describe("status: the line reaches the output", () => {
   });
 
   async function statusWith(daemonTargets: DaemonTarget[], rps: Array<{ alias: string; url: string; verifierUrl: string }>,
-    credentials: Record<string, string> = {}): Promise<string[]> {
+    credentials: Record<string, string> = {}, extra: Record<string, unknown> = {}): Promise<string[]> {
     const d = mkdtempSync(join(tmpdir(), "mpa-stale-"));
     closers.push(() => rmSync(d, { recursive: true, force: true }));
     const keyFile = join(d, "key.json");
@@ -88,7 +88,7 @@ describe("status: the line reaches the output", () => {
     closers.push(() => daemon.close());
     saveConfig(d, { port: daemon.port, rps });
     const key = await AgentKey.generate();
-    openStore({ backend: "file", keyFile }).save({ privateJwk: await key.exportPrivateJwk(), credentials } as never);
+    openStore({ backend: "file", keyFile }).save({ privateJwk: await key.exportPrivateJwk(), credentials, ...extra } as never);
     const out: string[] = [];
     const spy = vi.spyOn(console, "log").mockImplementation((...a) => void out.push(a.join(" ")));
     closers.push(() => spy.mockRestore());
@@ -130,5 +130,138 @@ describe("status: the line reaches the output", () => {
     ]);
     expect(out.filter((l) => l.includes("실행 중인 데몬이")), "a restart would not serve a clashed RP:\n" + out.join("\n"))
       .toEqual([]);
+  });
+
+  const clashRps = [
+    { alias: "pdem", url: "https://pdem.example.com", verifierUrl: "https://verifier.example.com" },
+    { alias: "pdem2", url: "https://pdem.example.com", verifierUrl: "https://other-verifier.example.com" },
+  ];
+
+  it("an RP left out at start for a store clash says why, once, right after its own line", async () => {
+    const out = await statusWith([target("pdem")], clashRps);
+    const lines = out.flatMap((l, i) => (l.includes(sharingStoreMessage(clashRps[0])) ? [i] : []));
+    expect(lines.length, "one clash line, for pdem2 only:\n" + out.join("\n")).toBe(1);
+    expect(out[lines[0] - 1], "the clash line must follow pdem2's line:\n" + out.join("\n")).toMatch(/^\s+pdem2\s/);
+  });
+
+  it("a clashed RP with several routes says why once, under its first route", async () => {
+    const url = clashRps[0].url;
+    const out = await statusWith([target("pdem", ["read", "write"])], clashRps,
+      { [slotKey(url, "read")]: "vc-read", [slotKey(url, "write")]: "vc-write" });
+    const lines = out.flatMap((l, i) => (l.includes("시작하지 않습니다") ? [i] : []));
+    expect(lines.length, "one clash line:\n" + out.join("\n")).toBe(1);
+    expect(out[lines[0] - 1], out.join("\n")).toMatch(/^\s+pdem2\/read\s/);
+  });
+
+  it("a refused VC saved after the daemon started is named as refused, with no restart hint", async () => {
+    const url = "https://pdem.example.com";
+    const nowS = Math.floor(Date.now() / 1000);
+    // Three days left: the delegation line alone would read "✓ 위임 유효".
+    const vcWrite = `h.${Buffer.from(JSON.stringify({ exp: nowS + 3 * 86400 })).toString("base64url")}.s~`;
+    const out = await statusWith([target("pdem", ["read"])],
+      [{ alias: "pdem", url, verifierUrl: "https://verifier.example.com" }],
+      { [slotKey(url, "read")]: "vc-read", [slotKey(url, "write")]: vcWrite },
+      { dropped: { [url]: [{ digest: vcDigest(vcWrite), exp: nowS + 3600 }] } });
+    expect(out.join("\n"), "a refused VC must not read as valid").not.toMatch(/pdem\/write\s+✓/);
+    expect(out.filter((l) => l.includes("실행 중인 데몬이")), "a restart would not use a refused VC:\n" + out.join("\n")).toEqual([]);
+    const refused = out.filter((l) => l.includes("재시작해도 같음"));
+    expect(refused.length, "one refused line:\n" + out.join("\n")).toBe(1);
+    expect(refused[0], "the refusal replaces pdem/write's delegation line:\n" + out.join("\n")).toMatch(/^\s+pdem\/write\s/);
+    expect(out.filter((l) => /^\s+pdem\/write\s/.test(l) && l.includes("위임")).length,
+      "no second delegation line (e.g. '✓ 위임 유효') for the refused VC:\n" + out.join("\n")).toBe(1);
+  });
+
+  it("an RP unknown to the daemon keeps its restart line when one of its routes holds a refused VC", async () => {
+    const url = "https://pdem.example.com";
+    const out = await statusWith([target("briefick", [])],
+      [{ alias: "briefick", url: "https://briefick.example.com", verifierUrl: "https://verifier.example.com" },
+        { alias: "pdem", url, verifierUrl: "https://verifier.example.com" }],
+      { [slotKey(url, "read")]: "vc-read", [slotKey(url, "write")]: "vc-write" },
+      { dropped: { [url]: [{ digest: vcDigest("vc-read"), exp: null }] } });
+    const restart = out.flatMap((l, i) => (l.includes("실행 중인 데몬이") ? [i] : []));
+    expect(restart.length, "the other route still needs the restart:\n" + out.join("\n")).toBe(1);
+    expect(out[restart[0] - 1], "under the route a restart would use, not the refused one:\n" + out.join("\n"))
+      .toMatch(/^\s+pdem\/write\s/);
+    expect(out[restart[0]], "a usable route needs only the restart, not a new approval:\n" + out.join("\n"))
+      .not.toContain(collectAfterApprovalLine());
+    expect(out.filter((l) => l.includes("재시작해도 같음")), out.join("\n")).toHaveLength(1);
+  });
+
+  it("an RP unknown to the daemon whose every VC was refused is told to approve, then restart to collect", async () => {
+    const url = "https://pdem.example.com";
+    const out = await statusWith([target("briefick", [])],
+      [{ alias: "briefick", url: "https://briefick.example.com", verifierUrl: "https://verifier.example.com" },
+        { alias: "pdem", url, verifierUrl: "https://verifier.example.com" }],
+      { [slotKey(url, "read")]: "vc-read", [slotKey(url, "write")]: "vc-write" },
+      { dropped: { [url]: [{ digest: vcDigest("vc-read"), exp: null }, { digest: vcDigest("vc-write"), exp: null }] } });
+    // Only `up` starts an RP's pickup, so a new approval for this RP is collected only after a restart (metapass-saas).
+    const lines = out.flatMap((l, i) => (l.includes("실행 중인 데몬이") ? [i] : []));
+    expect(lines.length, "one RP-level line:\n" + out.join("\n")).toBe(1);
+    expect(out[lines[0]], "approve first, then restart:\n" + out.join("\n")).toContain(collectAfterApprovalLine());
+    expect(out[lines[0] - 1], "after the last refused route:\n" + out.join("\n")).toMatch(/^\s+pdem\/write\s/);
+    expect(out.filter((l) => l.includes("재시작해도 같음")), out.join("\n")).toHaveLength(2);
+  });
+
+  it("a refused VC in the legacy per-RP slot is named as refused too, and the RP told to approve, then restart", async () => {
+    const url = "https://pdem.example.com";
+    const out = await statusWith([target("briefick", [])],
+      [{ alias: "briefick", url: "https://briefick.example.com", verifierUrl: "https://verifier.example.com" },
+        { alias: "pdem", url, verifierUrl: "https://verifier.example.com" }],
+      { [url]: "vc-legacy" },
+      { dropped: { [url]: [{ digest: vcDigest("vc-legacy"), exp: null }] } });
+    const refused = out.filter((l) => l.includes("재시작해도 같음"));
+    expect(refused.length, out.join("\n")).toBe(1);
+    expect(refused[0], "in place of pdem's delegation line:\n" + out.join("\n")).toMatch(/^\s+pdem\s/);
+    expect(out.filter((l) => l.includes("실행 중인 데몬이")), out.join("\n")).toEqual([`  ${"".padEnd(10)} ${collectAfterApprovalLine()}`]);
+  });
+});
+
+describe("a refused VC", () => {
+  const url = "https://pdem.example.com";
+  const nowS = 1_900_000_000;
+
+  it("is named only while its entry is live, and only for its own VC", () => {
+    const list = { [url]: [{ digest: vcDigest("vc-a"), exp: nowS + 10 }, { digest: vcDigest("vc-old"), exp: nowS - 10 }] };
+    expect(droppedVcLine(list, url, "vc-a", nowS)).toContain("재시작해도 같음");
+    expect(droppedVcLine(list, url, "vc-b", nowS), "another VC is not refused").toBeNull();
+    expect(droppedVcLine(list, url, "vc-old", nowS), "an expired entry no longer applies").toBeNull();
+    expect(droppedVcLine(list, "https://other.example.com", "vc-a", nowS), "the list is per RP").toBeNull();
+    expect(droppedVcLine(list, url, undefined, nowS)).toBeNull();
+  });
+
+  describe("credentials import", () => {
+    const closers: Array<() => unknown> = [];
+    afterEach(() => {
+      for (const f of closers.splice(0).reverse()) f();
+    });
+
+    async function importInto(dropped: Record<string, unknown>): Promise<{ code: number; err: string[]; saved: unknown }> {
+      const d = mkdtempSync(join(tmpdir(), "mpa-dropped-"));
+      closers.push(() => rmSync(d, { recursive: true, force: true }));
+      const keyFile = join(d, "key.json");
+      const store = openStore({ backend: "file", keyFile });
+      store.save({ privateJwk: await (await AgentKey.generate()).exportPrivateJwk(), dropped } as never);
+      const vcFile = join(d, "vc.txt");
+      writeFileSync(vcFile, "aaa.bbb.ccc~");
+      const err: string[] = [];
+      const e = vi.spyOn(console, "error").mockImplementation((...a) => void err.push(a.join(" ")));
+      const l = vi.spyOn(console, "log").mockImplementation(() => {});
+      closers.push(() => { e.mockRestore(); l.mockRestore(); });
+      const code = await main(["credentials", "import", "--url", url, "--route", "read", "--key-file", keyFile, vcFile]);
+      return { code, err, saved: store.load()?.credentials?.[slotKey(url, "read")] };
+    }
+
+    it("refuses a VC this agent saw refused, and saves nothing", async () => {
+      const r = await importInto({ [url]: [{ digest: vcDigest("aaa.bbb.ccc~"), exp: null }] });
+      expect(r.code, r.err.join("\n")).not.toBe(0);
+      expect(r.err.join("\n")).toContain("재시작해도 같음");
+      expect(r.saved, "a refused VC must not replace the stored one").toBeUndefined();
+    });
+
+    it("still saves a VC that was not refused", async () => {
+      const r = await importInto({ [url]: [{ digest: vcDigest("another~"), exp: null }] });
+      expect(r.code, r.err.join("\n")).toBe(0);
+      expect(r.saved).toBe("aaa.bbb.ccc~");
+    });
   });
 });
