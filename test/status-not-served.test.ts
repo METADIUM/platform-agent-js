@@ -27,6 +27,14 @@ describe("status: an RP the running daemon does not serve", () => {
     expect(line, "a route missing from the daemon's routes must be reported").toContain("경로 pdem.write");
   });
 
+  it("names a route of an RP that was v0 when a /1-aware daemon started (no routes on its target)", () => {
+    expect(notServedLine([pending("other", []), pending("pdem")], "pdem", "read", false)).toContain("경로 read");
+  });
+
+  it("says nothing about routes to a daemon too old to report any", () => {
+    expect(notServedLine([pending("other"), pending("pdem")], "pdem", "read", false)).toBeNull();
+  });
+
   it("says nothing when the daemon serves the RP and the route", () => {
     expect(notServedLine([pending("pdem")], "pdem", null, false)).toBeNull();
     expect(notServedLine([pending("pdem", ["pdem.read"])], "pdem", "pdem.read", false)).toBeNull();
@@ -101,6 +109,17 @@ describe("status: the line reaches the output", () => {
     expect(stale.length, "exactly one route is unknown to the daemon:\n" + out.join("\n")).toBe(1);
     expect(out[stale[0]], out.join("\n")).toContain("경로 write");
     expect(out[stale[0] - 1], "the line must follow pdem/write:\n" + out.join("\n")).toMatch(/^\s+pdem\/write\s/);
+  });
+
+  it("an RP unknown to the daemon is reported once, not under each of its routes", async () => {
+    const url = "https://pdem.example.com";
+    const out = await statusWith([target("briefick", [])],
+      [{ alias: "briefick", url: "https://briefick.example.com", verifierUrl: "https://verifier.example.com" },
+        { alias: "pdem", url, verifierUrl: "https://verifier.example.com" }],
+      { [slotKey(url, "read")]: "vc-read", [slotKey(url, "write")]: "vc-write" });
+    const stale = out.filter((l) => l.includes("실행 중인 데몬이"));
+    expect(stale.length, "one line for the RP:\n" + out.join("\n")).toBe(1);
+    expect(stale[0]).toContain("이 RP");
   });
 
   it("an RP left out at start for a store clash gets no restart line", async () => {

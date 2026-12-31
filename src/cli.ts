@@ -240,7 +240,9 @@ export function notServedLine(
 ): string | null {
   if (live === null || clashed) return null;
   const t = live.find((x) => x.alias === alias);
-  if (t && (route === null || !t.routes || t.routes.some((r) => r.route === route))) return null;
+  // No `routes` on a target: a pre-0.10 daemon (no target has them) or an RP that was v0 when this one started.
+  const servesRoutes = (x: DaemonSessionView) => Boolean(x.routes) || !live.some((y) => y.routes);
+  if (t && (route === null || (servesRoutes(t) && (!t.routes || t.routes.some((r) => r.route === route))))) return null;
   const what = t ? `경로 ${route}` : "이 RP";
   return `⚠ 실행 중인 데몬이 ${what}를 모릅니다(데몬 시작 뒤 추가·변경됨) → 재시작: ${restartHint()}`;
 }
@@ -1101,7 +1103,8 @@ export async function main(argv: string[]): Promise<number> {
       for (const { route, value: cred } of routes) {
         const name = `${rp.alias}/${route}`;
         console.log(`  ${name.padEnd(10)} ${delegationLine(cred, data?.held?.[slotKey(rp.url, route)])}`);
-        const staleRoute = stale ?? notServedLine(sessions, rp.alias, route, clashed.has(rp.alias));
+        const staleRoute = stale ? (route === routes[0].route ? stale : null)
+          : notServedLine(sessions, rp.alias, route, clashed.has(rp.alias));
         if (staleRoute) console.log(`  ${"".padEnd(10)} ${staleRoute}`);
         const sess = sessionLine(live?.routes?.find((r) => r.route === route));
         if (sess) console.log(`  ${"".padEnd(10)} ${sess}`);
